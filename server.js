@@ -8,12 +8,17 @@ const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'doctortest';
 const DATA_FILE = path.join(__dirname, 'news.json');
 
-// 允許接收較大的 JSON（讓管理員可以直接從電腦上傳轉成 Base64 的照片）
+// GitHub 持久化設定（選填，設定後新增/刪除新聞會自動 Commit 回 GitHub）
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
+const GITHUB_OWNER = process.env.GITHUB_OWNER || 'rain1011103-create';
+const GITHUB_REPO = process.env.GITHUB_REPO || 'Doctor_fanspage_nowon';
+const GITHUB_BRANCH = process.env.GITHUB_BRANCH || 'main';
+const GITHUB_DATA_PATH = process.env.GITHUB_DATA_PATH || 'news.json';
+
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(express.static(__dirname));
 
-// 簡易登入 Session（存在記憶體）
 const sessions = new Set();
 
 function parseCookies(req) {
@@ -34,19 +39,23 @@ function isAdmin(req) {
   return cookies.admin_session && sessions.has(cookies.admin_session);
 }
 
-// 讀取與儲存新聞（使用輕量 JSON 檔案）
-function loadNews() {
+function getDefaultSeedNews() {
+  return [
+    {
+      id: '1',
+      category: '公告',
+      title: '醫生の與與官方公告平台正式啟用',
+      date: '2026-12-25',
+      image: '',
+      content:
+        '歡迎來到「醫生の與與」。\n\n本站提供最新時事動態、活動紀錄與重要公告，點擊任一標題即可閱讀完整內容與相關照片。'
+    }
+  ];
+}
+
+function loadLocalNews() {
   if (!fs.existsSync(DATA_FILE)) {
-    const seed = [
-      {
-        id: '1',
-        category: '公告',
-        title: '醫生の與與官方公告平台正式啟用',
-        date: '2026-12-25',
-        image: '',
-        content: '歡迎來到「醫生の與與」。\n\n本站提供最新時事動態、活動紀錄與重要公告，點擊任一標題即可閱讀完整內容與相關照片。'
-      }
-    ];
+    const seed = getDefaultSeedNews();
     fs.writeFileSync(DATA_FILE, JSON.stringify(seed, null, 2), 'utf8');
     return seed;
   }
@@ -57,20 +66,116 @@ function loadNews() {
   }
 }
 
-function saveNews(list) {
+function saveLocalNews(list) {
   fs.writeFileSync(DATA_FILE, JSON.stringify(list, null, 2), 'utf8');
+}
+
+function hasGitHubPersistence() {
+  return Boolean(GITHUB_TOKEN && GITHUB_OWNER && GITHUB_REPO);
+}
+
+async function githubRequest(endpoint, options = {}) {
+  if (typeof fetch !== 'function') {
+    throw new Error('目前 Node 環境不支援 fetch');
+  }
+  const res = await fetch(`https://api.github.com${endpoint}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${GITHUB_TOKEN}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'doctor-fanspage-nowon',
+      ...(options.headers || {})
+    }
+  });
+  return res;
+}
+
+async function loadNewsFromGitHub() {
+  const encodedPath = GITHUB_DATA_PATH.split('/').map(encodeURIComponent).join('/');
+  const res = await githubRequest(
+    `/repos/${encodeURIComponent(GITHUB_OWNER)}/${encodeURIComponent(GITHUB_REPO)}/contents/${encodedPath}?ref=${encodeURIComponent(GITHUB_BRANCH)}`
+  );
+
+  if (res.status === 404) {
+    const seed = getDefaultSeedNews();
+    await saveNewsToGitHub(seed, 'Initialize news.json');
+    return seed;
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`讀取 GitHub news.json 失敗 (${res.status}): ${text}`);
+  }
+
+  const data = await res.json();
+  const decoded = Buffer.from(data.content || '', 'base64').toString('utf8');
+  return JSON.parse(decoded);
+}
+
+async function saveNewsToGitHub(list, message = 'Update news.json') {
+  const encodedPath = GITHUB_DATA_PATH.split('/').map(encodeURIComponent).join('/');
+  let sha;
+
+  const getRes = await githubRequest(
+    `/repos/${encodeURIComponent(GITHUB_OWNER)}/${encodeURIComponent(GITHUB_REPO)}/contents/${encodedPath}?ref=${encodeURIComponent(GITHUB_BRANCH)}`
+  );
+  if (getRes.ok) {
+    const existing = await getRes.json();
+    sha = existing.sha;
+  }
+
+  const contentBase64 = Buffer.from(JSON.stringify(list, null, 2), 'utf8').toString('base64');
+  const body = {
+    message,
+    content: contentBase64,
+    branch: GITHUB_BRANCH
+  };
+  if (sha) body.sha = sha;
+
+  const putRes = await githubRequest(
+    `/repos/${encodeURIComponent(GITHUB_OWNER)}/${encodeURIComponent(GITHUB_REPO)}/contents/${encodedPath}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(body)
+    }
+  );
+
+  if (!putRes.ok) {
+    const text = await putRes.text();
+    throw new Error(`寫入 GitHub news.json 失敗 (${putRes.status}): ${text}`);
+  }
+}
+
+async function loadNews() {
+  if (!hasGitHubPersistence()) {
+    return loadLocalNews();
+  }
+  try {
+    const list = await loadNewsFromGitHub();
+    saveLocalNews(list);
+    return list;
+  } catch (err) {
+    console.error('[loadNews fallback]', err.message);
+    return loadLocalNews();
+  }
+}
+
+async function saveNews(list, commitMessage = 'Update news.json') {
+  saveLocalNews(list);
+  if (hasGitHubPersistence()) {
+    await saveNewsToGitHub(list, commitMessage);
+  }
 }
 
 function escapeHtml(str) {
   return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replace(/&/g, '&')
+    .replace(/</g, '<')
+    .replace(/>/g, '>')
+    .replace(/"/g, '"')
+    .replace(/'/g, ''');
 }
 
-// 共用樣式：克制、官方社論風（淺色、細線、無 emoji）
 const baseStyles = `
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -82,7 +187,6 @@ const baseStyles = `
   }
   a { color: inherit; text-decoration: none; }
 
-  /* 頂部標頭 */
   .site-header {
     background-color: #ffffff;
     border-bottom: 1px solid #d8d5cc;
@@ -121,11 +225,21 @@ const baseStyles = `
     text-underline-offset: 6px;
   }
 
-  /* 主內容區 */
   .container {
     max-width: 960px;
     margin: 0 auto;
     padding: 40px 24px 80px;
+  }
+  .banner-box {
+    margin-bottom: 28px;
+    border: 1px solid #d8d5cc;
+    background: #ffffff;
+  }
+  .banner-img {
+    width: 100%;
+    max-height: 260px;
+    object-fit: cover;
+    display: block;
   }
   .section-head {
     border-bottom: 2px solid #152238;
@@ -147,7 +261,6 @@ const baseStyles = `
     color: #6e747a;
   }
 
-  /* 新聞列表（官方公報風格） */
   .news-list {
     list-style: none;
     background: #ffffff;
@@ -195,7 +308,6 @@ const baseStyles = `
     text-underline-offset: 4px;
   }
 
-  /* 內頁文章 */
   .article-card {
     background: #ffffff;
     border: 1px solid #dfdcd3;
@@ -243,7 +355,6 @@ const baseStyles = `
     white-space: pre-wrap;
   }
 
-  /* 頁尾 */
   .site-footer {
     border-top: 1px solid #d8d5cc;
     background: #ffffff;
@@ -253,7 +364,6 @@ const baseStyles = `
     padding: 20px 24px;
   }
 
-  /* 右下角管理員按鈕 */
   .admin-fab {
     position: fixed;
     right: 24px;
@@ -271,7 +381,6 @@ const baseStyles = `
     background-color: #243656;
   }
 
-  /* 登入彈窗 */
   .modal-backdrop {
     display: none;
     position: fixed;
@@ -355,7 +464,6 @@ const baseStyles = `
     min-height: 18px;
   }
 
-  /* 手機版調整 */
   @media (max-width: 640px) {
     .header-inner { flex-direction: column; align-items: flex-start; }
     .news-link { grid-template-columns: 1fr; gap: 6px; padding: 16px; }
@@ -456,9 +564,8 @@ function renderLayout(title, bodyHtml, isLoggedIn) {
 </html>`;
 }
 
-// 首頁：公告列表
-app.get('/', (req, res) => {
-  const news = loadNews();
+app.get('/', async (req, res) => {
+  const news = await loadNews();
   const listHtml = news.length
     ? `<ul class="news-list">
         ${news
@@ -476,22 +583,25 @@ app.get('/', (req, res) => {
       </ul>`
     : `<div class="article-card" style="color:#6e747a;">目前尚無公告。</div>`;
 
+  const bannerHtml = fs.existsSync(path.join(__dirname, 'banner.png'))
+    ? `<div class="banner-box">
+         <img class="banner-img" src="/banner.png" alt="醫生の與與官方網站">
+       </div>`
+    : '';
+
   const body = `
-  <div style="margin-bottom:28px; border:1px solid #d8d5cc; background:#ffffff;">
-    <img src="/banner.png" alt="醫生の與與官方網站" style="width:100%; max-height:260px; object-fit:cover; display:block;">
-  </div>
-  <div class="section-head">
-    <h2>最新公告</h2>
-    <span>共 ${news.length} 則</span>
-  </div>
-  ${listHtml}
-`;
+    ${bannerHtml}
+    <div class="section-head">
+      <h2>最新公告</h2>
+      <span>共 ${news.length} 則</span>
+    </div>
+    ${listHtml}
+  `;
   res.type('html').send(renderLayout('醫生の與與', body, isAdmin(req)));
 });
 
-// 新聞內頁
-app.get('/news/:id', (req, res) => {
-  const news = loadNews();
+app.get('/news/:id', async (req, res) => {
+  const news = await loadNews();
   const item = news.find((n) => n.id === req.params.id);
   if (!item) {
     return res
@@ -526,12 +636,11 @@ app.get('/news/:id', (req, res) => {
   res.type('html').send(renderLayout(`${item.title} - 醫生の與與`, body, isAdmin(req)));
 });
 
-// 管理員後台
-app.get('/admin', (req, res) => {
+app.get('/admin', async (req, res) => {
   if (!isAdmin(req)) {
     return res.redirect('/');
   }
-  const news = loadNews();
+  const news = await loadNews();
   const today = new Date().toISOString().slice(0, 10);
 
   const tableRows = news
@@ -658,7 +767,6 @@ app.get('/admin', (req, res) => {
   res.type('html').send(renderLayout('管理後台 - 醫生の與與', body, true));
 });
 
-// API：登入 / 登出
 app.post('/api/login', (req, res) => {
   const { password } = req.body || {};
   if (password === ADMIN_PASSWORD) {
@@ -680,32 +788,42 @@ app.post('/api/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-// API：新增 / 刪除新聞
-app.post('/api/news', (req, res) => {
+app.post('/api/news', async (req, res) => {
   if (!isAdmin(req)) return res.status(401).json({ error: '未登入' });
   const { title, content, image, category, date } = req.body || {};
   if (!title || !content) {
     return res.status(400).json({ error: '標題與內文不能為空' });
   }
-  const list = loadNews();
-  const item = {
-    id: Date.now().toString(),
-    category: category || '公告',
-    date: date || new Date().toISOString().slice(0, 10),
-    title,
-    image: image || '',
-    content
-  };
-  list.unshift(item);
-  saveNews(list);
-  res.json({ ok: true, item });
+
+  try {
+    const list = await loadNews();
+    const item = {
+      id: Date.now().toString(),
+      category: category || '公告',
+      date: date || new Date().toISOString().slice(0, 10),
+      title,
+      image: image || '',
+      content
+    };
+    list.unshift(item);
+    await saveNews(list, `Add news: ${title}`);
+    res.json({ ok: true, item });
+  } catch (err) {
+    console.error('[POST /api/news]', err.message);
+    res.status(500).json({ error: `儲存至 GitHub 失敗：${err.message}` });
+  }
 });
 
-app.delete('/api/news/:id', (req, res) => {
+app.delete('/api/news/:id', async (req, res) => {
   if (!isAdmin(req)) return res.status(401).json({ error: '未登入' });
-  const list = loadNews().filter((n) => n.id !== req.params.id);
-  saveNews(list);
-  res.json({ ok: true });
+  try {
+    const list = (await loadNews()).filter((n) => n.id !== req.params.id);
+    await saveNews(list, `Delete news: ${req.params.id}`);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[DELETE /api/news]', err.message);
+    res.status(500).json({ error: `更新 GitHub 失敗：${err.message}` });
+  }
 });
 
 app.listen(PORT, () => {
