@@ -168,13 +168,16 @@ async function saveNews(list, commitMessage = 'Update news.json') {
 }
 
 function escapeHtml(str) {
+  const quote = String.fromCharCode(39);
+  const amp = String.fromCharCode(38);
+  const htmlQuote = amp + '#39;';
   return String(str || '')
-    .replace(/&/g, '&')
-    .replace(/</g, '<')
-    .replace(/>/g, '>')
-    .replace(/"/g, '"')
-    .split(String.fromCharCode(39))
-    .join(''');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .split(quote)
+    .join(htmlQuote);
 }
 
 const baseStyles = `
