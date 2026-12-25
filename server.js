@@ -169,11 +169,12 @@ async function saveNews(list, commitMessage = 'Update news.json') {
 
 function escapeHtml(str) {
   return String(str || '')
-    .replace(/&/g, '&')
-    .replace(/</g, '<')
-    .replace(/>/g, '>')
-    .replace(/"/g, '"')
-    .replace(/'/g, ''');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .split(String.fromCharCode(39))
+    .join('&#39;');
 }
 
 const baseStyles = `
