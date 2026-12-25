@@ -167,13 +167,25 @@ async function saveNews(list, commitMessage = 'Update news.json') {
   }
 }
 
+const HTML_ESCAPE_MAP = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;'
+};
+
 function escapeHtml(str) {
-  return String(str || '')
-    .replace(/&/g, '&')
-    .replace(/</g, '<')
-    .replace(/>/g, '>')
-    .replace(/"/g, '"')
-    .replace(/'/g, ''');
+  const s = String(str || '').replace(/[&<>"]/g, (ch) => HTML_ESCAPE_MAP[ch]);
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code === 39) {
+      out += '&apos;';
+    } else {
+      out += s[i];
+    }
+  }
+  return out;
 }
 
 const baseStyles = `
