@@ -169,12 +169,12 @@ async function saveNews(list, commitMessage = 'Update news.json') {
 
 function escapeHtml(str) {
   return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
+    .replace(/&/g, '&')
+    .replace(/</g, '<')
+    .replace(/>/g, '>')
+    .replace(/"/g, '"')
     .split(String.fromCharCode(39))
-    .join('&#39;');
+    .join(''');
 }
 
 const baseStyles = `
@@ -187,6 +187,18 @@ const baseStyles = `
     -webkit-font-smoothing: antialiased;
   }
   a { color: inherit; text-decoration: none; }
+
+  .top-banner {
+    width: 100%;
+    background: #ffffff;
+    border-bottom: 1px solid #d8d5cc;
+  }
+  .top-banner-img {
+    width: 100%;
+    max-height: 260px;
+    object-fit: cover;
+    display: block;
+  }
 
   .site-header {
     background-color: #ffffff;
@@ -230,17 +242,6 @@ const baseStyles = `
     max-width: 960px;
     margin: 0 auto;
     padding: 40px 24px 80px;
-  }
-  .banner-box {
-    margin-bottom: 28px;
-    border: 1px solid #d8d5cc;
-    background: #ffffff;
-  }
-  .banner-img {
-    width: 100%;
-    max-height: 260px;
-    object-fit: cover;
-    display: block;
   }
   .section-head {
     border-bottom: 2px solid #152238;
@@ -474,7 +475,14 @@ const baseStyles = `
   }
 `;
 
-function renderLayout(title, bodyHtml, isLoggedIn) {
+function renderLayout(title, bodyHtml, isLoggedIn, showTopBanner = false) {
+  const topBannerHtml =
+    showTopBanner && fs.existsSync(path.join(__dirname, 'banner.png'))
+      ? `<div class="top-banner">
+           <img class="top-banner-img" src="/banner.png" alt="醫生の與與官方網站">
+         </div>`
+      : '';
+
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -484,6 +492,7 @@ function renderLayout(title, bodyHtml, isLoggedIn) {
   <style>${baseStyles}</style>
 </head>
 <body>
+  ${topBannerHtml}
   <header class="site-header">
     <div class="header-inner">
       <div>
@@ -584,21 +593,14 @@ app.get('/', async (req, res) => {
       </ul>`
     : `<div class="article-card" style="color:#6e747a;">目前尚無公告。</div>`;
 
-  const bannerHtml = fs.existsSync(path.join(__dirname, 'banner.png'))
-    ? `<div class="banner-box">
-         <img class="banner-img" src="/banner.png" alt="醫生の與與官方網站">
-       </div>`
-    : '';
-
   const body = `
-    ${bannerHtml}
     <div class="section-head">
       <h2>最新公告</h2>
       <span>共 ${news.length} 則</span>
     </div>
     ${listHtml}
   `;
-  res.type('html').send(renderLayout('醫生の與與', body, isAdmin(req)));
+  res.type('html').send(renderLayout('醫生の與與', body, isAdmin(req), true));
 });
 
 app.get('/news/:id', async (req, res) => {
