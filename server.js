@@ -11,6 +11,7 @@ const DATA_FILE = path.join(__dirname, 'news.json');
 // 允許接收較大的 JSON（讓管理員可以直接從電腦上傳轉成 Base64 的照片）
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.static(__dirname));
 
 // 簡易登入 Session（存在記憶體）
 const sessions = new Set();
@@ -476,12 +477,15 @@ app.get('/', (req, res) => {
     : `<div class="article-card" style="color:#6e747a;">目前尚無公告。</div>`;
 
   const body = `
-    <div class="section-head">
-      <h2>最新公告</h2>
-      <span>共 ${news.length} 則</span>
-    </div>
-    ${listHtml}
-  `;
+  <div style="margin-bottom:28px; border:1px solid #d8d5cc; background:#ffffff;">
+    <img src="/banner.png" alt="醫生の與與官方網站" style="width:100%; max-height:260px; object-fit:cover; display:block;">
+  </div>
+  <div class="section-head">
+    <h2>最新公告</h2>
+    <span>共 ${news.length} 則</span>
+  </div>
+  ${listHtml}
+`;
   res.type('html').send(renderLayout('醫生の與與', body, isAdmin(req)));
 });
 
