@@ -175,10 +175,17 @@ const HTML_ESCAPE_MAP = {
 };
 
 function escapeHtml(str) {
-  const s = String(str || '').replace(/[&<>"]/g, (ch) => HTML_ESCAPE_MAP[ch]);
+  const s = String(str || '');
+  const amp = String.fromCharCode(38);
   let out = '';
   for (let i = 0; i < s.length; i += 1) {
-    out += s.charCodeAt(i) === 39 ? ''' : s[i];
+    const code = s.charCodeAt(i);
+    if (code === 38) out += amp + 'amp;';
+    else if (code === 60) out += amp + 'lt;';
+    else if (code === 62) out += amp + 'gt;';
+    else if (code === 34) out += amp + 'quot;';
+    else if (code === 39) out += amp + '#39;';
+    else out += s[i];
   }
   return out;
 }
