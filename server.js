@@ -891,7 +891,7 @@ function renderTeamSection(team) {
     <section class="team-section" id="team" aria-label="管理團隊名單">
       <div class="section-head reveal">
         <h2>管理團隊名單</h2>
-        <span>依官階排序</span>
+        <span>依照階級排序</span>
       </div>
       <div class="table-wrap reveal">
         <table class="team-table">
