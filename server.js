@@ -167,15 +167,8 @@ async function saveNews(list, commitMessage = 'Update news.json') {
   }
 }
 
-const HTML_ESCAPE_MAP = {
-  '&': '&',
-  '<': '<',
-  '>': '>',
-  '"': '"'
-};
-
 function escapeHtml(str) {
-  const s = String(str || '');
+  const s = String(str === undefined || str === null ? '' : str);
   const amp = String.fromCharCode(38);
   let out = '';
   for (let i = 0; i < s.length; i += 1) {
@@ -344,8 +337,49 @@ const baseStyles = `
   .container {
     max-width: 960px;
     margin: 0 auto;
-    padding: 48px 24px 96px;
+    padding: 40px 24px 96px;
   }
+
+  /* 官方社群連結列（最新公告上方） */
+  .social-bar {
+    background: #ffffff;
+    border: 1px solid #dfdcd3;
+    padding: 16px 22px;
+    margin-bottom: 36px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+  }
+  .social-label {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: #152238;
+  }
+  .social-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .social-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    font-size: 13px;
+    color: #152238;
+    background: #f7f6f2;
+    border: 1px solid #d5d1c6;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+  .social-link:hover {
+    background: #152238;
+    color: #ffffff;
+    border-color: #152238;
+  }
+
   .section-head {
     border-bottom: 2px solid #152238;
     padding-bottom: 10px;
@@ -370,6 +404,7 @@ const baseStyles = `
     list-style: none;
     background: #ffffff;
     border: 1px solid #dfdcd3;
+    margin-bottom: 56px;
   }
   .news-item {
     border-bottom: 1px solid #ebe8e0;
@@ -411,6 +446,95 @@ const baseStyles = `
     color: #152238;
     text-decoration: underline;
     text-underline-offset: 4px;
+  }
+
+  /* 醫生粉絲團介紹區塊 */
+  .fanclub-section {
+    margin-top: 12px;
+  }
+  .fanclub-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .fanclub-card {
+    background: #ffffff;
+    border: 1px solid #dfdcd3;
+    padding: 28px 32px;
+  }
+  .fanclub-card h3 {
+    font-family: "Noto Serif TC", Georgia, serif;
+    font-size: 18px;
+    color: #152238;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #ece9e1;
+    letter-spacing: 0.05em;
+  }
+  .fanclub-card p {
+    font-size: 15px;
+    line-height: 1.9;
+    color: #2b3035;
+    margin-bottom: 10px;
+  }
+  .fanclub-card p:last-child {
+    margin-bottom: 0;
+  }
+  .fanclub-rules {
+    margin: 10px 0 6px 20px;
+    color: #2b3035;
+    font-size: 15px;
+    line-height: 1.85;
+  }
+  .fanclub-rules li {
+    margin-bottom: 6px;
+  }
+  .inline-cta-link {
+    display: inline-block;
+    margin-top: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #152238;
+    border-bottom: 1px solid #152238;
+    padding-bottom: 2px;
+  }
+  .inline-cta-link:hover {
+    opacity: 0.72;
+  }
+  .apply-box {
+    margin-top: 24px;
+    background: #ffffff;
+    border: 1px solid #152238;
+    border-left: 5px solid #152238;
+    padding: 24px 28px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+  .apply-box-title {
+    font-family: "Noto Serif TC", Georgia, serif;
+    font-size: 17px;
+    font-weight: 700;
+    color: #152238;
+    margin-bottom: 4px;
+  }
+  .apply-box-desc {
+    font-size: 14px;
+    color: #4f565d;
+  }
+  .apply-btn {
+    display: inline-block;
+    background: #152238;
+    color: #ffffff;
+    padding: 10px 20px;
+    font-size: 14px;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+  }
+  .apply-btn:hover {
+    background: #243656;
   }
 
   /* 捲動進場質感 */
@@ -583,8 +707,66 @@ const baseStyles = `
     .news-tag { width: fit-content; }
     .article-card { padding: 24px 20px; }
     .article-title { font-size: 22px; }
+    .fanclub-card { padding: 22px 20px; }
+    .apply-box { padding: 20px; }
   }
 `;
+
+function renderFanclubSection() {
+  return `
+    <section class="fanclub-section" id="fanclub" aria-label="醫生粉絲團介紹">
+      <div class="section-head reveal">
+        <h2>醫生粉絲團介紹</h2>
+        <span>社群架構與規範</span>
+      </div>
+
+      <div class="fanclub-stack">
+        <article class="fanclub-card reveal">
+          <h3>醫生家族</h3>
+          <p>
+            醫生家族為醫生唯一且具代表性的核心粉絲家族，旨在凝聚長期支持醫生的夥伴，共同維護溫暖、尊重且有秩序的交流環境。凡加入家族之成員，皆視為代表醫生社群形象的一份子，日常互動與活動參與皆須遵守家族明訂之相關規範。
+          </p>
+          <ul class="fanclub-rules">
+            <li>尊重所有成員與來賓，嚴禁人身攻擊、惡意引戰、騷擾、歧視或散布未經證實之謠言。</li>
+            <li>未經官方或醫生本人同意，不得冒用家族名義對外募款、私下交易或進行不當宣傳。</li>
+            <li>參與家族聚會、派對或公開互動時，應配合現場引導與公告節奏，維持良好社群風氣。</li>
+            <li>若發生爭議或違規情事，應以理性管道向管理團隊回報，由團隊依規處理，切勿在公開頻道煽動對立。</li>
+          </ul>
+        </article>
+
+        <article class="fanclub-card reveal">
+          <h3>醫生管理團隊</h3>
+          <p>
+            醫生管理團隊由團長統籌帶領，是連結醫生與粉絲社群的重要橋樑。團隊成員平時會協助醫生處理社群日常運作、公告整理與秩序維護，並在各類家庭派對或主題聚會中負責前置協調、名單與動線安排、活動控場以及突發狀況應對，讓每一場聚會都能順利且安心地進行。
+          </p>
+          <p>
+            除了活動現場的協助之外，管理團隊也會定期檢視社群規範執行情形、蒐集成員回饋並向醫生回報，確保家族制度能隨著社群成長持續調整，避免偏私或越權行為，讓每位成員都能在公平透明的環境中交流。
+          </p>
+        </article>
+
+        <article class="fanclub-card reveal">
+          <h3>粉絲討論群</h3>
+          <p>
+            粉絲討論群是大家平時聊天、分享日常、交流心得與追蹤最新動態的主要基地；無論是剛認識醫生的觀眾，還是陪伴許久的成員，都能在這裡找到同好。
+          </p>
+          <a class="inline-cta-link" href="https://discord.gg/k4r9XaX925" target="_blank" rel="noopener noreferrer">
+            前往 Discord 粉絲討論群（https://discord.gg/k4r9XaX925）
+          </a>
+        </article>
+      </div>
+
+      <div class="apply-box reveal">
+        <div>
+          <div class="apply-box-title">有興趣加入醫生家族嗎？</div>
+          <div class="apply-box-desc">歡迎填寫加入申請表單，管理團隊將依序審核並與你聯繫。</div>
+        </div>
+        <a class="apply-btn" href="https://docs.google.com/forms/d/e/1FAIpQLSd2mjkWD0FTsRCPPFSK3obEWJEG-yMSvWZqeegH_UpzBrk_Uw/viewform?usp=sharing&ouid=100011326462430447109" target="_blank" rel="noopener noreferrer">
+          填寫加入表單
+        </a>
+      </div>
+    </section>
+  `;
+}
 
 function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
   const heroHtml = heroUrl
@@ -622,7 +804,8 @@ function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
         <div class="brand-sub">最新消息與官方公告</div>
       </div>
       <nav class="site-nav">
-        <a href="/">公告列表</a>
+        <a href="/#news">最新公告</a>
+        <a href="/#fanclub">粉絲團介紹</a>
         ${isLoggedIn ? '<a href="/admin">管理後台</a>' : ''}
       </nav>
     </div>
@@ -752,14 +935,29 @@ app.get('/', async (req, res) => {
           )
           .join('')}
       </ul>`
-    : `<div class="article-card reveal" style="color:#6e747a;">目前尚無公告。</div>`;
+    : `<div class="article-card reveal" style="color:#6e747a; margin-bottom:56px;">目前尚無公告。</div>`;
+
+  const socialBarHtml = `
+    <div class="social-bar reveal" aria-label="官方社群連結">
+      <span class="social-label">官方頻道</span>
+      <div class="social-links">
+        <a class="social-link" href="https://www.youtube.com/@Doctor.Chen520" target="_blank" rel="noopener noreferrer">YouTube (YT)</a>
+        <a class="social-link" href="https://www.tiktok.com/@lovedr520" target="_blank" rel="noopener noreferrer">TikTok (TK)</a>
+        <a class="social-link" href="https://www.instagram.com/doctor_chen520/" target="_blank" rel="noopener noreferrer">Instagram (IG)</a>
+      </div>
+    </div>
+  `;
 
   const body = `
-    <div class="section-head reveal">
-      <h2>最新公告</h2>
-      <span>共 ${news.length} 則</span>
+    ${socialBarHtml}
+    <div id="news">
+      <div class="section-head reveal">
+        <h2>最新公告</h2>
+        <span>共 ${news.length} 則</span>
+      </div>
+      ${listHtml}
     </div>
-    ${listHtml}
+    ${renderFanclubSection()}
   `;
   res.type('html').send(renderLayout('醫生の與與', body, isAdmin(req), findHeroImage()));
 });
