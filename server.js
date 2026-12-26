@@ -168,28 +168,34 @@ async function saveNews(list, commitMessage = 'Update news.json') {
 }
 
 const HTML_ESCAPE_MAP = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;'
+  '&': '&',
+  '<': '<',
+  '>': '>',
+  '"': '"'
 };
 
 function escapeHtml(str) {
   const s = String(str || '').replace(/[&<>"]/g, (ch) => HTML_ESCAPE_MAP[ch]);
   let out = '';
   for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if (code === 39) {
-      out += '&apos;';
-    } else {
-      out += s[i];
-    }
+    out += s.charCodeAt(i) === 39 ? ''' : s[i];
   }
   return out;
 }
 
+function findHeroImage() {
+  const candidates = ['hero.jpg', 'hero.jpeg', 'hero.png', 'hero.webp', 'banner.png', 'banner.jpg'];
+  for (const name of candidates) {
+    if (fs.existsSync(path.join(__dirname, name))) {
+      return `/${name}`;
+    }
+  }
+  return '';
+}
+
 const baseStyles = `
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
   body {
     font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
     background-color: #f7f6f2;
@@ -199,14 +205,105 @@ const baseStyles = `
   }
   a { color: inherit; text-decoration: none; }
 
+  /* 首屏滿版大圖 */
+  .hero-stage {
+    position: relative;
+    width: 100%;
+    height: 100svh;
+    min-height: 540px;
+    overflow: hidden;
+    background: #152238;
+    display: flex;
+    align-items: flex-end;
+  }
+  .hero-media {
+    position: absolute;
+    inset: -4%;
+    width: 108%;
+    height: 108%;
+    object-fit: cover;
+    transform: translate3d(0, var(--hero-y, 0px), 0) scale(var(--hero-scale, 1.04));
+    transition: transform 0.12s ease-out;
+    will-change: transform;
+  }
+  .hero-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      to bottom,
+      rgba(15, 23, 36, 0.18) 0%,
+      rgba(15, 23, 36, 0.25) 48%,
+      rgba(15, 23, 36, 0.78) 100%
+    );
+  }
+  .hero-content {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 0 24px 56px;
+    color: #ffffff;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 24px;
+  }
+  .hero-kicker {
+    font-size: 12px;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    opacity: 0.82;
+    margin-bottom: 10px;
+  }
+  .hero-title {
+    font-family: "Noto Serif TC", "PMingLiU", Georgia, serif;
+    font-size: clamp(32px, 5vw, 52px);
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    line-height: 1.2;
+  }
+  .hero-sub {
+    margin-top: 10px;
+    font-size: 15px;
+    opacity: 0.9;
+    letter-spacing: 0.06em;
+  }
+  .scroll-cue {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    letter-spacing: 0.18em;
+    color: #ffffff;
+    opacity: 0.9;
+    padding-bottom: 4px;
+    flex-shrink: 0;
+  }
+  .scroll-line {
+    width: 1px;
+    height: 44px;
+    background: linear-gradient(to bottom, #ffffff, rgba(255, 255, 255, 0));
+    animation: cuePulse 2.2s ease-in-out infinite;
+  }
+  @keyframes cuePulse {
+    0%, 100% { transform: translateY(0); opacity: 0.55; }
+    50% { transform: translateY(8px); opacity: 1; }
+  }
+
   .site-header {
-    background-color: #ffffff;
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background-color: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(10px);
     border-bottom: 1px solid #d8d5cc;
   }
   .header-inner {
     max-width: 960px;
     margin: 0 auto;
-    padding: 28px 24px 20px;
+    padding: 20px 24px;
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
@@ -214,16 +311,16 @@ const baseStyles = `
   }
   .brand-title {
     font-family: "Noto Serif TC", "PMingLiU", Georgia, serif;
-    font-size: 30px;
+    font-size: 26px;
     font-weight: 700;
     letter-spacing: 0.12em;
     color: #152238;
   }
   .brand-sub {
-    font-size: 13px;
+    font-size: 12px;
     color: #666c72;
     letter-spacing: 0.08em;
-    margin-top: 4px;
+    margin-top: 2px;
   }
   .site-nav {
     display: flex;
@@ -240,7 +337,7 @@ const baseStyles = `
   .container {
     max-width: 960px;
     margin: 0 auto;
-    padding: 40px 24px 80px;
+    padding: 48px 24px 96px;
   }
   .section-head {
     border-bottom: 2px solid #152238;
@@ -279,7 +376,7 @@ const baseStyles = `
     gap: 16px;
     align-items: center;
     padding: 20px 24px;
-    transition: background-color 0.15s ease;
+    transition: background-color 0.2s ease, transform 0.2s ease;
   }
   .news-link:hover {
     background-color: #faf9f6;
@@ -307,6 +404,17 @@ const baseStyles = `
     color: #152238;
     text-decoration: underline;
     text-underline-offset: 4px;
+  }
+
+  /* 捲動進場質感 */
+  .reveal {
+    opacity: 0;
+    transform: translateY(24px);
+    transition: opacity 0.7s cubic-bezier(0.22, 1, 0.36, 1), transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .reveal.is-visible {
+    opacity: 1;
+    transform: translateY(0);
   }
 
   .article-card {
@@ -377,10 +485,9 @@ const baseStyles = `
     border: 1px solid #152238;
     cursor: pointer;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+    z-index: 50;
   }
-  .admin-fab:hover {
-    background-color: #243656;
-  }
+  .admin-fab:hover { background-color: #243656; }
 
   .modal-backdrop {
     display: none;
@@ -423,12 +530,6 @@ const baseStyles = `
     background: #fdfdfc;
     color: #1f2428;
   }
-  .form-group input:focus,
-  .form-group textarea:focus,
-  .form-group select:focus {
-    outline: none;
-    border-color: #152238;
-  }
   .btn-primary {
     background: #152238;
     color: #ffffff;
@@ -437,7 +538,6 @@ const baseStyles = `
     font-size: 14px;
     cursor: pointer;
   }
-  .btn-primary:hover { background: #243656; }
   .btn-secondary {
     background: #ffffff;
     color: #40474f;
@@ -454,10 +554,6 @@ const baseStyles = `
     font-size: 12px;
     cursor: pointer;
   }
-  .btn-danger:hover {
-    background: #8b2635;
-    color: #ffffff;
-  }
   .error-msg {
     color: #8b2635;
     font-size: 13px;
@@ -465,7 +561,16 @@ const baseStyles = `
     min-height: 18px;
   }
 
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .scroll-line { animation: none; }
+    .reveal, .reveal.is-visible { opacity: 1; transform: none; transition: none; }
+    .hero-media { transform: none; transition: none; }
+  }
   @media (max-width: 640px) {
+    .hero-content { flex-direction: column; align-items: flex-start; padding-bottom: 44px; }
+    .scroll-cue { flex-direction: row; }
+    .scroll-line { width: 32px; height: 1px; }
     .header-inner { flex-direction: column; align-items: flex-start; }
     .news-link { grid-template-columns: 1fr; gap: 6px; padding: 16px; }
     .news-tag { width: fit-content; }
@@ -474,7 +579,25 @@ const baseStyles = `
   }
 `;
 
-function renderLayout(title, bodyHtml, isLoggedIn) {
+function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
+  const heroHtml = heroUrl
+    ? `<section class="hero-stage" aria-label="首頁視覺">
+         <img class="hero-media" id="heroMedia" src="${escapeHtml(heroUrl)}" alt="醫生の與與官方網站">
+         <div class="hero-scrim"></div>
+         <div class="hero-content">
+           <div>
+             <div class="hero-kicker">OFFICIAL GAZETTE</div>
+             <h1 class="hero-title">醫生の與與</h1>
+             <p class="hero-sub">最新消息與官方公告</p>
+           </div>
+           <a class="scroll-cue" href="#contentStart">
+             <span>SCROLL</span>
+             <span class="scroll-line"></span>
+           </a>
+         </div>
+       </section>`
+    : '';
+
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -484,7 +607,8 @@ function renderLayout(title, bodyHtml, isLoggedIn) {
   <style>${baseStyles}</style>
 </head>
 <body>
-  <header class="site-header">
+  ${heroHtml}
+  <header class="site-header" id="contentStart">
     <div class="header-inner">
       <div>
         <a href="/" class="brand-title">醫生の與與</a>
@@ -504,6 +628,45 @@ function renderLayout(title, bodyHtml, isLoggedIn) {
   <footer class="site-footer">
     醫生の與與 ｜ 官方資訊公告平台
   </footer>
+
+  <script>
+    (function () {
+      const hero = document.getElementById('heroMedia');
+      const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (hero && !prefersReduced) {
+        let ticking = false;
+        window.addEventListener('scroll', () => {
+          if (ticking) return;
+          ticking = true;
+          requestAnimationFrame(() => {
+            const y = Math.min(window.scrollY * 0.22, 140);
+            const scale = 1.04 + Math.min(window.scrollY * 0.00025, 0.08);
+            hero.style.setProperty('--hero-y', y + 'px');
+            hero.style.setProperty('--hero-scale', scale.toFixed(4));
+            ticking = false;
+          });
+        }, { passive: true });
+      }
+
+      const targets = document.querySelectorAll('.reveal');
+      if ('IntersectionObserver' in window && !prefersReduced) {
+        const io = new IntersectionObserver((entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('is-visible');
+              io.unobserve(entry.target);
+            }
+          });
+        }, { threshold: 0.12 });
+        targets.forEach((el, idx) => {
+          el.style.transitionDelay = Math.min(idx * 60, 240) + 'ms';
+          io.observe(el);
+        });
+      } else {
+        targets.forEach((el) => el.classList.add('is-visible'));
+      }
+    })();
+  </script>
 
   ${
     isLoggedIn
@@ -572,7 +735,7 @@ app.get('/', async (req, res) => {
         ${news
           .map(
             (item) => `
-          <li class="news-item">
+          <li class="news-item reveal">
             <a class="news-link" href="/news/${escapeHtml(item.id)}">
               <span class="news-date">${escapeHtml(item.date)}</span>
               <span class="news-tag">${escapeHtml(item.category || '公告')}</span>
@@ -582,16 +745,16 @@ app.get('/', async (req, res) => {
           )
           .join('')}
       </ul>`
-    : `<div class="article-card" style="color:#6e747a;">目前尚無公告。</div>`;
+    : `<div class="article-card reveal" style="color:#6e747a;">目前尚無公告。</div>`;
 
   const body = `
-    <div class="section-head">
+    <div class="section-head reveal">
       <h2>最新公告</h2>
       <span>共 ${news.length} 則</span>
     </div>
     ${listHtml}
   `;
-  res.type('html').send(renderLayout('醫生の與與', body, isAdmin(req)));
+  res.type('html').send(renderLayout('醫生の與與', body, isAdmin(req), findHeroImage()));
 });
 
 app.get('/news/:id', async (req, res) => {
@@ -617,7 +780,7 @@ app.get('/news/:id', async (req, res) => {
 
   const body = `
     <a class="back-link" href="/">返回公告列表</a>
-    <article class="article-card">
+    <article class="article-card reveal">
       <div class="article-meta">
         <span class="news-tag">${escapeHtml(item.category || '公告')}</span>
         <span>發布日期：${escapeHtml(item.date)}</span>
