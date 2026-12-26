@@ -7,13 +7,23 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'doctortest';
 const DATA_FILE = path.join(__dirname, 'news.json');
+const TEAM_FILE = path.join(__dirname, 'team.json');
 
-// GitHub 持久化設定（選填，設定後新增/刪除新聞會自動 Commit 回 GitHub）
+// GitHub 持久化設定（選填，設定後新增/刪除新聞與管理團隊會自動 Commit 回 GitHub）
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
 const GITHUB_OWNER = process.env.GITHUB_OWNER || 'rain1011103-create';
 const GITHUB_REPO = process.env.GITHUB_REPO || 'Doctor_fanspage_nowon';
 const GITHUB_BRANCH = process.env.GITHUB_BRANCH || 'main';
 const GITHUB_DATA_PATH = process.env.GITHUB_DATA_PATH || 'news.json';
+const GITHUB_TEAM_PATH = process.env.GITHUB_TEAM_PATH || 'team.json';
+
+const ROLE_ORDER = {
+  '主管': 1,
+  '值班主管': 2,
+  '管理員': 3,
+  '小幫手': 4
+};
+const VALID_ROLES = Object.keys(ROLE_ORDER);
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
@@ -53,21 +63,36 @@ function getDefaultSeedNews() {
   ];
 }
 
-function loadLocalNews() {
-  if (!fs.existsSync(DATA_FILE)) {
-    const seed = getDefaultSeedNews();
-    fs.writeFileSync(DATA_FILE, JSON.stringify(seed, null, 2), 'utf8');
+function getDefaultSeedTeam() {
+  return [
+    { id: 't-1', role: '主管', name: '團長' }
+  ];
+}
+
+function sortTeamByRank(list) {
+  return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
+    const rankA = ROLE_ORDER[a.role] || 99;
+    const rankB = ROLE_ORDER[b.role] || 99;
+    if (rankA !== rankB) return rankA - rankB;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hant');
+  });
+}
+
+function loadLocalJson(filePath, seedFn) {
+  if (!fs.existsSync(filePath)) {
+    const seed = seedFn();
+    fs.writeFileSync(filePath, JSON.stringify(seed, null, 2), 'utf8');
     return seed;
   }
   try {
-    return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch {
     return [];
   }
 }
 
-function saveLocalNews(list) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(list, null, 2), 'utf8');
+function saveLocalJson(filePath, list) {
+  fs.writeFileSync(filePath, JSON.stringify(list, null, 2), 'utf8');
 }
 
 function hasGitHubPersistence() {
@@ -78,7 +103,7 @@ async function githubRequest(endpoint, options = {}) {
   if (typeof fetch !== 'function') {
     throw new Error('目前 Node 環境不支援 fetch');
   }
-  const res = await fetch(`https://api.github.com${endpoint}`, {
+  return fetch(`https://api.github.com${endpoint}`, {
     ...options,
     headers: {
       Authorization: `Bearer ${GITHUB_TOKEN}`,
@@ -88,23 +113,22 @@ async function githubRequest(endpoint, options = {}) {
       ...(options.headers || {})
     }
   });
-  return res;
 }
 
-async function loadNewsFromGitHub() {
-  const encodedPath = GITHUB_DATA_PATH.split('/').map(encodeURIComponent).join('/');
+async function loadJsonFromGitHub(repoPath, seedFn, label) {
+  const encodedPath = repoPath.split('/').map(encodeURIComponent).join('/');
   const res = await githubRequest(
     `/repos/${encodeURIComponent(GITHUB_OWNER)}/${encodeURIComponent(GITHUB_REPO)}/contents/${encodedPath}?ref=${encodeURIComponent(GITHUB_BRANCH)}`
   );
 
   if (res.status === 404) {
-    const seed = getDefaultSeedNews();
-    await saveNewsToGitHub(seed, 'Initialize news.json');
+    const seed = seedFn();
+    await saveJsonToGitHub(repoPath, seed, `Initialize ${repoPath}`);
     return seed;
   }
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`讀取 GitHub news.json 失敗 (${res.status}): ${text}`);
+    throw new Error(`讀取 GitHub ${label} 失敗 (${res.status}): ${text}`);
   }
 
   const data = await res.json();
@@ -112,8 +136,8 @@ async function loadNewsFromGitHub() {
   return JSON.parse(decoded);
 }
 
-async function saveNewsToGitHub(list, message = 'Update news.json') {
-  const encodedPath = GITHUB_DATA_PATH.split('/').map(encodeURIComponent).join('/');
+async function saveJsonToGitHub(repoPath, list, message) {
+  const encodedPath = repoPath.split('/').map(encodeURIComponent).join('/');
   let sha;
 
   const getRes = await githubRequest(
@@ -142,29 +166,54 @@ async function saveNewsToGitHub(list, message = 'Update news.json') {
 
   if (!putRes.ok) {
     const text = await putRes.text();
-    throw new Error(`寫入 GitHub news.json 失敗 (${putRes.status}): ${text}`);
+    throw new Error(`寫入 GitHub ${repoPath} 失敗 (${putRes.status}): ${text}`);
   }
 }
 
 async function loadNews() {
   if (!hasGitHubPersistence()) {
-    return loadLocalNews();
+    return loadLocalJson(DATA_FILE, getDefaultSeedNews);
   }
   try {
-    const list = await loadNewsFromGitHub();
-    saveLocalNews(list);
+    const list = await loadJsonFromGitHub(GITHUB_DATA_PATH, getDefaultSeedNews, 'news.json');
+    saveLocalJson(DATA_FILE, list);
     return list;
   } catch (err) {
     console.error('[loadNews fallback]', err.message);
-    return loadLocalNews();
+    return loadLocalJson(DATA_FILE, getDefaultSeedNews);
   }
 }
 
 async function saveNews(list, commitMessage = 'Update news.json') {
-  saveLocalNews(list);
+  saveLocalJson(DATA_FILE, list);
   if (hasGitHubPersistence()) {
-    await saveNewsToGitHub(list, commitMessage);
+    await saveJsonToGitHub(GITHUB_DATA_PATH, list, commitMessage);
   }
+}
+
+async function loadTeam() {
+  const raw = !hasGitHubPersistence()
+    ? loadLocalJson(TEAM_FILE, getDefaultSeedTeam)
+    : await (async () => {
+        try {
+          const list = await loadJsonFromGitHub(GITHUB_TEAM_PATH, getDefaultSeedTeam, 'team.json');
+          saveLocalJson(TEAM_FILE, list);
+          return list;
+        } catch (err) {
+          console.error('[loadTeam fallback]', err.message);
+          return loadLocalJson(TEAM_FILE, getDefaultSeedTeam);
+        }
+      })();
+  return sortTeamByRank(raw);
+}
+
+async function saveTeam(list, commitMessage = 'Update team.json') {
+  const sorted = sortTeamByRank(list);
+  saveLocalJson(TEAM_FILE, sorted);
+  if (hasGitHubPersistence()) {
+    await saveJsonToGitHub(GITHUB_TEAM_PATH, sorted, commitMessage);
+  }
+  return sorted;
 }
 
 function escapeHtml(str) {
@@ -340,44 +389,47 @@ const baseStyles = `
     padding: 40px 24px 96px;
   }
 
-  /* 官方社群連結列（最新公告上方） */
-  .social-bar {
+  /* 官方社群連結列：放大且一按鈕一排 */
+  .social-panel {
     background: #ffffff;
     border: 1px solid #dfdcd3;
-    padding: 16px 22px;
-    margin-bottom: 36px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 12px 20px;
+    padding: 24px;
+    margin-bottom: 40px;
   }
   .social-label {
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
     color: #152238;
+    margin-bottom: 14px;
   }
   .social-links {
     display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
+    flex-direction: column;
+    gap: 12px;
   }
   .social-link {
-    display: inline-flex;
+    display: flex;
+    justify-content: space-between;
     align-items: center;
-    gap: 6px;
-    padding: 6px 14px;
-    font-size: 13px;
+    width: 100%;
+    padding: 16px 22px;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
     color: #152238;
     background: #f7f6f2;
-    border: 1px solid #d5d1c6;
-    transition: background-color 0.15s ease, border-color 0.15s ease;
+    border: 1px solid #cfcabe;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
   }
   .social-link:hover {
     background: #152238;
     color: #ffffff;
     border-color: #152238;
+  }
+  .social-arrow {
+    font-size: 15px;
+    opacity: 0.8;
   }
 
   .section-head {
@@ -451,6 +503,7 @@ const baseStyles = `
   /* 醫生粉絲團介紹區塊 */
   .fanclub-section {
     margin-top: 12px;
+    margin-bottom: 56px;
   }
   .fanclub-stack {
     display: flex;
@@ -528,13 +581,58 @@ const baseStyles = `
     display: inline-block;
     background: #152238;
     color: #ffffff;
-    padding: 10px 20px;
+    padding: 12px 22px;
     font-size: 14px;
     letter-spacing: 0.05em;
     white-space: nowrap;
   }
   .apply-btn:hover {
     background: #243656;
+  }
+
+  /* 管理團隊表格 */
+  .team-section {
+    margin-top: 12px;
+  }
+  .table-wrap {
+    background: #ffffff;
+    border: 1px solid #dfdcd3;
+    overflow-x: auto;
+  }
+  .team-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 15px;
+  }
+  .team-table th,
+  .team-table td {
+    padding: 14px 20px;
+    text-align: left;
+    border-bottom: 1px solid #ebe8e0;
+  }
+  .team-table th {
+    background: #f4f6f9;
+    color: #152238;
+    font-weight: 700;
+    border-bottom: 2px solid #152238;
+    white-space: nowrap;
+  }
+  .team-table tr:last-child td {
+    border-bottom: none;
+  }
+  .rank-badge {
+    display: inline-block;
+    padding: 3px 10px;
+    font-size: 13px;
+    font-weight: 600;
+    border: 1px solid #152238;
+    color: #152238;
+    background: #f7f6f2;
+    white-space: nowrap;
+  }
+  .rank-badge.rank-1 {
+    background: #152238;
+    color: #ffffff;
   }
 
   /* 捲動進場質感 */
@@ -681,9 +779,13 @@ const baseStyles = `
     background: #ffffff;
     color: #8b2635;
     border: 1px solid #d9b8bc;
-    padding: 4px 10px;
+    padding: 5px 12px;
     font-size: 12px;
     cursor: pointer;
+  }
+  .btn-danger:hover {
+    background: #8b2635;
+    color: #ffffff;
   }
   .error-msg {
     color: #8b2635;
@@ -703,12 +805,15 @@ const baseStyles = `
     .scroll-cue { flex-direction: row; }
     .scroll-line { width: 32px; height: 1px; }
     .header-inner { flex-direction: column; align-items: flex-start; }
+    .social-panel { padding: 18px; }
+    .social-link { padding: 18px; font-size: 17px; }
     .news-link { grid-template-columns: 1fr; gap: 6px; padding: 16px; }
     .news-tag { width: fit-content; }
     .article-card { padding: 24px 20px; }
     .article-title { font-size: 22px; }
     .fanclub-card { padding: 22px 20px; }
     .apply-box { padding: 20px; }
+    .team-table th, .team-table td { padding: 12px 14px; font-size: 14px; }
   }
 `;
 
@@ -768,6 +873,44 @@ function renderFanclubSection() {
   `;
 }
 
+function renderTeamSection(team) {
+  const rowsHtml = team.length
+    ? team
+        .map(
+          (member, idx) => `
+        <tr>
+          <td>${idx + 1}</td>
+          <td><span class="rank-badge ${member.role === '主管' ? 'rank-1' : ''}">${escapeHtml(member.role)}</span></td>
+          <td>${escapeHtml(member.name)}</td>
+        </tr>`
+        )
+        .join('')
+    : `<tr><td colspan="3" style="color:#6e747a;">目前尚未登錄管理團隊成員。</td></tr>`;
+
+  return `
+    <section class="team-section" id="team" aria-label="管理團隊名單">
+      <div class="section-head reveal">
+        <h2>管理團隊名單</h2>
+        <span>依官階排序</span>
+      </div>
+      <div class="table-wrap reveal">
+        <table class="team-table">
+          <thead>
+            <tr>
+              <th style="width:72px;">序號</th>
+              <th style="width:150px;">官階</th>
+              <th>成員名稱</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
 function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
   const heroHtml = heroUrl
     ? `<section class="hero-stage" aria-label="首頁視覺">
@@ -806,6 +949,7 @@ function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
       <nav class="site-nav">
         <a href="/#news">最新公告</a>
         <a href="/#fanclub">粉絲團介紹</a>
+        <a href="/#team">管理團隊</a>
         ${isLoggedIn ? '<a href="/admin">管理後台</a>' : ''}
       </nav>
     </div>
@@ -919,7 +1063,7 @@ function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
 }
 
 app.get('/', async (req, res) => {
-  const news = await loadNews();
+  const [news, team] = await Promise.all([loadNews(), loadTeam()]);
   const listHtml = news.length
     ? `<ul class="news-list">
         ${news
@@ -938,12 +1082,21 @@ app.get('/', async (req, res) => {
     : `<div class="article-card reveal" style="color:#6e747a; margin-bottom:56px;">目前尚無公告。</div>`;
 
   const socialBarHtml = `
-    <div class="social-bar reveal" aria-label="官方社群連結">
-      <span class="social-label">官方頻道</span>
+    <div class="social-panel reveal" aria-label="官方社群連結">
+      <div class="social-label">官方頻道</div>
       <div class="social-links">
-        <a class="social-link" href="https://www.youtube.com/@Doctor.Chen520" target="_blank" rel="noopener noreferrer">YouTube (YT)</a>
-        <a class="social-link" href="https://www.tiktok.com/@lovedr520" target="_blank" rel="noopener noreferrer">TikTok (TK)</a>
-        <a class="social-link" href="https://www.instagram.com/doctor_chen520/" target="_blank" rel="noopener noreferrer">Instagram (IG)</a>
+        <a class="social-link" href="https://www.youtube.com/@Doctor.Chen520" target="_blank" rel="noopener noreferrer">
+          <span>YouTube（YT）</span>
+          <span class="social-arrow">-></span>
+        </a>
+        <a class="social-link" href="https://www.tiktok.com/@lovedr520" target="_blank" rel="noopener noreferrer">
+          <span>TikTok（TK）</span>
+          <span class="social-arrow">-></span>
+        </a>
+        <a class="social-link" href="https://www.instagram.com/doctor_chen520/" target="_blank" rel="noopener noreferrer">
+          <span>Instagram（IG）</span>
+          <span class="social-arrow">-></span>
+        </a>
       </div>
     </div>
   `;
@@ -958,6 +1111,7 @@ app.get('/', async (req, res) => {
       ${listHtml}
     </div>
     ${renderFanclubSection()}
+    ${renderTeamSection(team)}
   `;
   res.type('html').send(renderLayout('醫生の與與', body, isAdmin(req), findHeroImage()));
 });
@@ -1002,7 +1156,7 @@ app.get('/admin', async (req, res) => {
   if (!isAdmin(req)) {
     return res.redirect('/');
   }
-  const news = await loadNews();
+  const [news, team] = await Promise.all([loadNews(), loadTeam()]);
   const today = new Date().toISOString().slice(0, 10);
 
   const tableRows = news
@@ -1018,13 +1172,27 @@ app.get('/admin', async (req, res) => {
     )
     .join('');
 
+  const teamRows = team
+    .map(
+      (member, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td><span class="rank-badge ${member.role === '主管' ? 'rank-1' : ''}">${escapeHtml(member.role)}</span></td>
+        <td>${escapeHtml(member.name)}</td>
+        <td style="text-align:right;">
+          <button type="button" class="btn-danger" onclick="deleteTeamMember('${escapeHtml(member.id)}')">移除</button>
+        </td>
+      </tr>`
+    )
+    .join('');
+
   const body = `
     <div class="section-head">
       <h2>管理員後台｜發布新公告</h2>
       <button type="button" class="btn-secondary" id="logoutBtn" style="padding:5px 12px; font-size:13px;">登出</button>
     </div>
 
-    <div class="article-card" style="padding:32px; margin-bottom:36px;">
+    <div class="article-card" style="padding:32px; margin-bottom:44px;">
       <form id="publishForm">
         <div style="display:grid; grid-template-columns:140px 160px; gap:16px; margin-bottom:16px;">
           <div class="form-group" style="margin-bottom:0;">
@@ -1067,12 +1235,52 @@ app.get('/admin', async (req, res) => {
     </div>
 
     <div class="section-head">
-      <h2>已發布列表</h2>
+      <h2>已發布公告列表</h2>
       <span>共 ${news.length} 則</span>
     </div>
     <ul class="news-list">
       ${tableRows || '<li style="padding:20px; color:#6e747a;">尚無公告</li>'}
     </ul>
+
+    <div class="section-head">
+      <h2>管理團隊設定（依官階排序）</h2>
+      <span>共 ${team.length} 人</span>
+    </div>
+    <div class="article-card" style="padding:28px; margin-bottom:24px;">
+      <form id="teamForm" style="display:grid; grid-template-columns:180px 1fr auto; gap:14px; align-items:end;">
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="teamRole">官階</label>
+          <select id="teamRole" required>
+            <option value="主管">主管</option>
+            <option value="值班主管">值班主管</option>
+            <option value="管理員">管理員</option>
+            <option value="小幫手">小幫手</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="teamName">成員名稱</label>
+          <input type="text" id="teamName" placeholder="輸入成員名字" required>
+        </div>
+        <button type="submit" class="btn-primary">新增成員</button>
+      </form>
+      <div class="error-msg" id="teamMsg" style="margin-top:12px; margin-bottom:0;"></div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="team-table">
+        <thead>
+          <tr>
+            <th style="width:72px;">序號</th>
+            <th style="width:150px;">官階</th>
+            <th>成員名稱</th>
+            <th style="width:100px; text-align:right;">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${teamRows || '<tr><td colspan="4" style="color:#6e747a;">尚無管理團隊成員</td></tr>'}
+        </tbody>
+      </table>
+    </div>
 
     <script>
       document.getElementById('logoutBtn').addEventListener('click', async () => {
@@ -1122,6 +1330,38 @@ app.get('/admin', async (req, res) => {
       async function deleteNews(id) {
         if (!confirm('確定要刪除這則公告嗎？')) return;
         const res = await fetch('/api/news/' + encodeURIComponent(id), { method: 'DELETE' });
+        if (res.ok) window.location.reload();
+      }
+
+      document.getElementById('teamForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msg = document.getElementById('teamMsg');
+        msg.style.color = '#152238';
+        msg.textContent = '儲存中...';
+
+        const payload = {
+          role: document.getElementById('teamRole').value,
+          name: document.getElementById('teamName').value.trim()
+        };
+
+        const res = await fetch('/api/team', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+          window.location.reload();
+        } else {
+          const data = await res.json().catch(() => ({}));
+          msg.style.color = '#8b2635';
+          msg.textContent = data.error || '新增失敗';
+        }
+      });
+
+      async function deleteTeamMember(id) {
+        if (!confirm('確定要移除這位管理團隊成員嗎？')) return;
+        const res = await fetch('/api/team/' + encodeURIComponent(id), { method: 'DELETE' });
         if (res.ok) window.location.reload();
       }
     </script>
@@ -1185,6 +1425,45 @@ app.delete('/api/news/:id', async (req, res) => {
   } catch (err) {
     console.error('[DELETE /api/news]', err.message);
     res.status(500).json({ error: `更新 GitHub 失敗：${err.message}` });
+  }
+});
+
+app.post('/api/team', async (req, res) => {
+  if (!isAdmin(req)) return res.status(401).json({ error: '未登入' });
+  const { role, name } = req.body || {};
+  const cleanName = String(name || '').trim();
+  if (!VALID_ROLES.includes(role)) {
+    return res.status(400).json({ error: '無效的官階選項' });
+  }
+  if (!cleanName) {
+    return res.status(400).json({ error: '成員名稱不能為空' });
+  }
+
+  try {
+    const list = await loadTeam();
+    const member = {
+      id: `t-${Date.now()}`,
+      role,
+      name: cleanName
+    };
+    list.push(member);
+    const sorted = await saveTeam(list, `Add team member: ${role} - ${cleanName}`);
+    res.json({ ok: true, member, team: sorted });
+  } catch (err) {
+    console.error('[POST /api/team]', err.message);
+    res.status(500).json({ error: `儲存管理團隊失敗：${err.message}` });
+  }
+});
+
+app.delete('/api/team/:id', async (req, res) => {
+  if (!isAdmin(req)) return res.status(401).json({ error: '未登入' });
+  try {
+    const list = (await loadTeam()).filter((m) => m.id !== req.params.id);
+    const sorted = await saveTeam(list, `Delete team member: ${req.params.id}`);
+    res.json({ ok: true, team: sorted });
+  } catch (err) {
+    console.error('[DELETE /api/team]', err.message);
+    res.status(500).json({ error: `更新管理團隊失敗：${err.message}` });
   }
 });
 
