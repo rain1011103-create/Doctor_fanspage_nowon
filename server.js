@@ -1127,7 +1127,7 @@ function renderCreatorBioSection() {
             <h3>創作者基本資料</h3>
             <ul class="bio-list">
               <li>
-                <strong>頻道與遊戲暱稱：</strong>醫生の與與（早年曾以「醫生成效與」名稱於社群與遊戲中活動）。
+                <strong>頻道與遊戲暱稱：</strong>醫生の與與
               </li>
               <li>
                 <strong>官方合作身分：</strong>《天天玩樂園》（Play Together）官方合作夥伴，長期配合官方活動釋出專屬兌換序號、抽獎名額以及各式粉絲互動企劃。
