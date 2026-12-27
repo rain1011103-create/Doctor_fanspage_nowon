@@ -1010,7 +1010,7 @@ function renderFanclubSection() {
 
         <article class="fanclub-card reveal">
           <h3>家族宣傳影片</h3>
-          <p>點擊下方播放器即可直接觀看醫生家族宣傳影片。</p>
+          <p>下方為醫生第一屆家族成員，家族宣傳片歡迎大家加入!</p>
           ${renderVideoEmbed('https://www.youtube.com/shorts/fF61Jg_n580', '醫生家族宣傳影片')}
         </article>
 
@@ -1028,7 +1028,7 @@ function renderFanclubSection() {
       <div class="apply-box reveal">
         <div>
           <div class="apply-box-title">有興趣加入醫生家族嗎？</div>
-          <div class="apply-box-desc">歡迎填寫加入申請表單，管理團隊將依序審核並與你聯繫。</div>
+          <div class="apply-box-desc">歡迎填寫加入申請表單，若您通過申請，將會有審核團隊與您聯絡!</div>
         </div>
         <a class="apply-btn" href="https://docs.google.com/forms/d/e/1FAIpQLSd2mjkWD0FTsRCPPFSK3obEWJEG-yMSvWZqeegH_UpzBrk_Uw/viewform?usp=sharing&ouid=100011326462430447109" target="_blank" rel="noopener noreferrer">
           填寫加入表單
