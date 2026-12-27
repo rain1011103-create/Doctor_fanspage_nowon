@@ -45,6 +45,24 @@ function parseCookies(req) {
   return list;
 }
 
+function appendCookie(res, cookieStr) {
+  const prev = res.getHeader('Set-Cookie');
+  if (!prev) {
+    res.setHeader('Set-Cookie', cookieStr);
+  } else if (Array.isArray(prev)) {
+    res.setHeader('Set-Cookie', [...prev, cookieStr]);
+  } else {
+    res.setHeader('Set-Cookie', [prev, cookieStr]);
+  }
+}
+
+function shouldCountView(req, res, cookieName, ttlSec = 600) {
+  const cookies = parseCookies(req);
+  if (cookies[cookieName]) return false;
+  appendCookie(res, `${cookieName}=1; Path=/; SameSite=Lax; Max-Age=${ttlSec}`);
+  return true;
+}
+
 // 無狀態簽章 Cookie，伺服器重啟也不會登出
 function makeSessionToken() {
   return crypto
@@ -229,7 +247,7 @@ async function saveTeam(list, commitMessage = 'Update team.json') {
   return sorted;
 }
 
-// ===== 瀏覽次數持久化管理（重啟不歸零） =====
+// ===== 瀏覽次數持久化管理（重啟不歸零＋去重冷卻） =====
 let statsCache = null;
 let statsInitPromise = null;
 let statsDirty = false;
@@ -297,7 +315,6 @@ async function recordSiteView() {
 
 async function recordNewsView(newsId) {
   const stats = await ensureStatsLoaded();
-  stats.totalViews += 1;
   const current = Number(stats.newsViews[newsId] || 0);
   stats.newsViews[newsId] = current + 1;
   saveLocalJson(STATS_FILE, stats);
@@ -591,32 +608,33 @@ const baseStyles = `
     opacity: 0.8;
   }
 
-  /* 創作者自介專屬欄位 */
+  /* 創作者自介專屬欄位（單欄舒適排版） */
   .bio-section {
     margin-bottom: 56px;
   }
   .bio-card {
     background: #ffffff;
     border: 1px solid #dfdcd3;
-    padding: 32px 34px;
+    padding: 28px 30px;
   }
   .bio-lead {
     font-size: 16px;
     line-height: 1.95;
     color: #1f2428;
     padding-bottom: 20px;
-    margin-bottom: 24px;
+    margin-bottom: 22px;
     border-bottom: 1px solid #ebe8e0;
   }
   .bio-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 24px;
+    grid-template-columns: 1fr;
+    gap: 16px;
   }
   .bio-block {
     background: #faf9f6;
     border: 1px solid #e5e2d9;
-    padding: 20px 22px;
+    padding: 20px;
+    border-radius: 2px;
   }
   .bio-block h3 {
     font-family: "Noto Serif TC", Georgia, serif;
@@ -631,9 +649,13 @@ const baseStyles = `
     display: flex;
     flex-direction: column;
     gap: 12px;
-    font-size: 14.5px;
+    font-size: 15px;
     line-height: 1.85;
     color: #2b3035;
+  }
+  .bio-list li {
+    word-break: break-word;
+    overflow-wrap: anywhere;
   }
   .bio-list strong {
     color: #152238;
@@ -1088,10 +1110,6 @@ const baseStyles = `
     .reveal, .reveal.is-visible { opacity: 1; transform: none; transition: none; }
     .hero-media { transform: none; transition: none; }
   }
-  @media (max-width: 720px) {
-    .bio-grid { grid-template-columns: 1fr; }
-    .bio-card { padding: 24px 20px; }
-  }
   @media (max-width: 640px) {
     .hero-content { flex-direction: column; align-items: flex-start; padding-bottom: 44px; }
     .scroll-cue { flex-direction: row; }
@@ -1099,6 +1117,7 @@ const baseStyles = `
     .header-inner { flex-direction: column; align-items: flex-start; }
     .social-panel { padding: 18px; }
     .social-link { padding: 18px; font-size: 17px; }
+    .bio-card { padding: 22px 18px; }
     .news-link { grid-template-columns: 1fr; gap: 6px; padding: 16px; }
     .news-tag { width: fit-content; }
     .article-card { padding: 24px 20px; }
@@ -1127,7 +1146,7 @@ function renderCreatorBioSection() {
             <h3>創作者基本資料</h3>
             <ul class="bio-list">
               <li>
-                <strong>頻道與遊戲暱稱：</strong>醫生の與與
+                <strong>頻道與遊戲暱稱：</strong>醫生の與與。
               </li>
               <li>
                 <strong>官方合作身分：</strong>《天天玩樂園》（Play Together）官方合作夥伴，長期配合官方活動釋出專屬兌換序號、抽獎名額以及各式粉絲互動企劃。
@@ -1439,7 +1458,11 @@ function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '', totalViews = nu
 }
 
 app.get('/', async (req, res) => {
-  const [news, team, stats] = await Promise.all([loadNews(), loadTeam(), recordSiteView()]);
+  const statsPromise = shouldCountView(req, res, 'v_site', 600)
+    ? recordSiteView()
+    : ensureStatsLoaded();
+  const [news, team, stats] = await Promise.all([loadNews(), loadTeam(), statsPromise]);
+
   const totalPages = Math.max(1, Math.ceil(news.length / NEWS_PER_PAGE));
   const rawPage = parseInt(req.query.page, 10);
   const currentPage = Number.isFinite(rawPage)
@@ -1508,7 +1531,7 @@ app.get('/news/:id', async (req, res) => {
   const news = await loadNews();
   const item = news.find((n) => n.id === req.params.id);
   if (!item) {
-    const stats = await recordSiteView();
+    const stats = await ensureStatsLoaded();
     return res
       .status(404)
       .type('html')
@@ -1524,7 +1547,18 @@ app.get('/news/:id', async (req, res) => {
       );
   }
 
-  const { totalViews, articleViews } = await recordNewsView(item.id);
+  let totalViews;
+  let articleViews;
+  if (shouldCountView(req, res, `v_news_${item.id}`, 600)) {
+    const updated = await recordNewsView(item.id);
+    totalViews = updated.totalViews;
+    articleViews = updated.articleViews;
+  } else {
+    const stats = await ensureStatsLoaded();
+    totalViews = stats.totalViews;
+    articleViews = Number(stats.newsViews[item.id] || 0);
+  }
+
   const imgHtml = item.image
     ? `<img class="article-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.title)}">`
     : '';
@@ -1778,8 +1812,8 @@ app.post('/api/login', (req, res) => {
   const { password } = req.body || {};
   if (password === ADMIN_PASSWORD) {
     const token = makeSessionToken();
-    res.setHeader(
-      'Set-Cookie',
+    appendCookie(
+      res,
       `admin_session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=604800`
     );
     return res.json({ ok: true });
@@ -1788,7 +1822,7 @@ app.post('/api/login', (req, res) => {
 });
 
 app.post('/api/logout', (req, res) => {
-  res.setHeader('Set-Cookie', 'admin_session=; HttpOnly; Path=/; Max-Age=0');
+  appendCookie(res, 'admin_session=; HttpOnly; Path=/; Max-Age=0');
   res.json({ ok: true });
 });
 
