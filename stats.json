@@ -1,4 +1,6 @@
 {
-  "totalViews": 0,
-  "newsViews": {}
+  "totalViews": 6,
+  "newsViews": {
+    "1": 2
+  }
 }
