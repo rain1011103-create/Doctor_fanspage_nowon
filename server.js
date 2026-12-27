@@ -8,15 +8,17 @@ const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'doctortest';
 const DATA_FILE = path.join(__dirname, 'news.json');
 const TEAM_FILE = path.join(__dirname, 'team.json');
+const STATS_FILE = path.join(__dirname, 'stats.json');
 const NEWS_PER_PAGE = 10;
 
-// GitHub 持久化設定（選填，設定後新增/刪除新聞與管理團隊會自動 Commit 回 GitHub）
+// GitHub 持久化設定（設定後公告、管理團隊與瀏覽次數會自動 Commit 回 GitHub）
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
 const GITHUB_OWNER = process.env.GITHUB_OWNER || 'rain1011103-create';
 const GITHUB_REPO = process.env.GITHUB_REPO || 'Doctor_fanspage_nowon';
 const GITHUB_BRANCH = process.env.GITHUB_BRANCH || 'main';
 const GITHUB_DATA_PATH = process.env.GITHUB_DATA_PATH || 'news.json';
 const GITHUB_TEAM_PATH = process.env.GITHUB_TEAM_PATH || 'team.json';
+const GITHUB_STATS_PATH = process.env.GITHUB_STATS_PATH || 'stats.json';
 
 const ROLE_ORDER = {
   '主管': 1,
@@ -43,7 +45,7 @@ function parseCookies(req) {
   return list;
 }
 
-// 方法一：無狀態簽章 Cookie，伺服器重啟也不會登出
+// 無狀態簽章 Cookie，伺服器重啟也不會登出
 function makeSessionToken() {
   return crypto
     .createHmac('sha256', ADMIN_PASSWORD)
@@ -76,6 +78,10 @@ function getDefaultSeedTeam() {
   return [{ id: 't-1', role: '主管', name: '團長' }];
 }
 
+function getDefaultSeedStats() {
+  return { totalViews: 0, newsViews: {} };
+}
+
 function sortTeamByRank(list) {
   return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
     const rankA = ROLE_ORDER[a.role] || 99;
@@ -94,12 +100,12 @@ function loadLocalJson(filePath, seedFn) {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch {
-    return [];
+    return seedFn();
   }
 }
 
-function saveLocalJson(filePath, list) {
-  fs.writeFileSync(filePath, JSON.stringify(list, null, 2), 'utf8');
+function saveLocalJson(filePath, data) {
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
 }
 
 function hasGitHubPersistence() {
@@ -143,7 +149,7 @@ async function loadJsonFromGitHub(repoPath, seedFn, label) {
   return JSON.parse(decoded);
 }
 
-async function saveJsonToGitHub(repoPath, list, message) {
+async function saveJsonToGitHub(repoPath, data, message) {
   const encodedPath = repoPath.split('/').map(encodeURIComponent).join('/');
   let sha;
 
@@ -155,7 +161,7 @@ async function saveJsonToGitHub(repoPath, list, message) {
     sha = existing.sha;
   }
 
-  const contentBase64 = Buffer.from(JSON.stringify(list, null, 2), 'utf8').toString('base64');
+  const contentBase64 = Buffer.from(JSON.stringify(data, null, 2), 'utf8').toString('base64');
   const body = {
     message,
     content: contentBase64,
@@ -223,6 +229,95 @@ async function saveTeam(list, commitMessage = 'Update team.json') {
   return sorted;
 }
 
+// ===== 瀏覽次數持久化管理（重啟不歸零） =====
+let statsCache = null;
+let statsInitPromise = null;
+let statsDirty = false;
+let statsSyncTimer = null;
+
+function normalizeStats(raw) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  const totalViews = Number.isFinite(Number(obj.totalViews)) ? Number(obj.totalViews) : 0;
+  const newsViews = obj.newsViews && typeof obj.newsViews === 'object' ? { ...obj.newsViews } : {};
+  return { totalViews, newsViews };
+}
+
+async function ensureStatsLoaded() {
+  if (statsCache) return statsCache;
+  if (statsInitPromise) return statsInitPromise;
+
+  statsInitPromise = (async () => {
+    let loaded = null;
+    if (hasGitHubPersistence()) {
+      try {
+        loaded = await loadJsonFromGitHub(GITHUB_STATS_PATH, getDefaultSeedStats, 'stats.json');
+      } catch (err) {
+        console.error('[loadStats fallback]', err.message);
+      }
+    }
+    if (!loaded) {
+      loaded = loadLocalJson(STATS_FILE, getDefaultSeedStats);
+    }
+    statsCache = normalizeStats(loaded);
+    saveLocalJson(STATS_FILE, statsCache);
+    return statsCache;
+  })();
+
+  return statsInitPromise;
+}
+
+async function flushStatsToGitHub() {
+  if (!hasGitHubPersistence() || !statsCache || !statsDirty) return;
+  statsDirty = false;
+  try {
+    await saveJsonToGitHub(GITHUB_STATS_PATH, statsCache, 'Update stats.json (views)');
+  } catch (err) {
+    statsDirty = true;
+    console.error('[flushStatsToGitHub]', err.message);
+  }
+}
+
+function scheduleStatsSync() {
+  if (!hasGitHubPersistence()) return;
+  statsDirty = true;
+  if (statsSyncTimer) return;
+  statsSyncTimer = setTimeout(async () => {
+    statsSyncTimer = null;
+    await flushStatsToGitHub();
+  }, 30000);
+}
+
+async function recordSiteView() {
+  const stats = await ensureStatsLoaded();
+  stats.totalViews += 1;
+  saveLocalJson(STATS_FILE, stats);
+  scheduleStatsSync();
+  return stats;
+}
+
+async function recordNewsView(newsId) {
+  const stats = await ensureStatsLoaded();
+  stats.totalViews += 1;
+  const current = Number(stats.newsViews[newsId] || 0);
+  stats.newsViews[newsId] = current + 1;
+  saveLocalJson(STATS_FILE, stats);
+  scheduleStatsSync();
+  return {
+    totalViews: stats.totalViews,
+    articleViews: stats.newsViews[newsId]
+  };
+}
+
+process.on('SIGTERM', async () => {
+  await flushStatsToGitHub();
+  process.exit(0);
+});
+
+process.on('SIGINT', async () => {
+  await flushStatsToGitHub();
+  process.exit(0);
+});
+
 function escapeHtml(str) {
   const s = String(str === undefined || str === null ? '' : str);
   const amp = String.fromCharCode(38);
@@ -239,7 +334,6 @@ function escapeHtml(str) {
   return out;
 }
 
-// 將內文中的 http/https 連結自動轉成可點擊連結（先跳脫 HTML 防 XSS）
 function linkifyAndEscape(text) {
   const safe = escapeHtml(text);
   return safe.replace(/(https?:\/\/[^\s]+)/g, (url) => {
@@ -247,7 +341,6 @@ function linkifyAndEscape(text) {
   });
 }
 
-// 解析 YouTube 連結（支援 watch?v= / youtu.be/ / shorts/ / embed/）
 function getYouTubeEmbedUrl(rawUrl) {
   const url = String(rawUrl || '').trim();
   if (!url) return '';
@@ -320,7 +413,6 @@ const baseStyles = `
   }
   a { color: inherit; text-decoration: none; }
 
-  /* 首屏滿版大圖 */
   .hero-stage {
     position: relative;
     width: 100%;
@@ -439,7 +531,8 @@ const baseStyles = `
   }
   .site-nav {
     display: flex;
-    gap: 20px;
+    flex-wrap: wrap;
+    gap: 18px;
     font-size: 14px;
     color: #40474f;
   }
@@ -496,6 +589,54 @@ const baseStyles = `
   .social-arrow {
     font-size: 15px;
     opacity: 0.8;
+  }
+
+  /* 創作者自介專屬欄位 */
+  .bio-section {
+    margin-bottom: 56px;
+  }
+  .bio-card {
+    background: #ffffff;
+    border: 1px solid #dfdcd3;
+    padding: 32px 34px;
+  }
+  .bio-lead {
+    font-size: 16px;
+    line-height: 1.95;
+    color: #1f2428;
+    padding-bottom: 20px;
+    margin-bottom: 24px;
+    border-bottom: 1px solid #ebe8e0;
+  }
+  .bio-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+  }
+  .bio-block {
+    background: #faf9f6;
+    border: 1px solid #e5e2d9;
+    padding: 20px 22px;
+  }
+  .bio-block h3 {
+    font-family: "Noto Serif TC", Georgia, serif;
+    font-size: 17px;
+    color: #152238;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #dedad0;
+  }
+  .bio-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-size: 14.5px;
+    line-height: 1.85;
+    color: #2b3035;
+  }
+  .bio-list strong {
+    color: #152238;
   }
 
   .section-head {
@@ -566,7 +707,6 @@ const baseStyles = `
     text-underline-offset: 4px;
   }
 
-  /* 分頁控制列 */
   .pagination {
     display: flex;
     justify-content: center;
@@ -602,7 +742,6 @@ const baseStyles = `
     pointer-events: none;
   }
 
-  /* 影片容器（一般 16:9 與 Shorts 9:16） */
   .video-frame {
     position: relative;
     width: 100%;
@@ -626,7 +765,6 @@ const baseStyles = `
     border: 0;
   }
 
-  /* 內文連結 */
   .content-link {
     color: #1c4e80;
     text-decoration: underline;
@@ -637,7 +775,6 @@ const baseStyles = `
     color: #0d2b49;
   }
 
-  /* 醫生粉絲團介紹區塊 */
   .fanclub-section {
     margin-top: 12px;
     margin-bottom: 56px;
@@ -727,7 +864,6 @@ const baseStyles = `
     background: #243656;
   }
 
-  /* 管理團隊表格 */
   .team-section {
     margin-top: 12px;
   }
@@ -772,7 +908,6 @@ const baseStyles = `
     color: #ffffff;
   }
 
-  /* 捲動進場質感 */
   .reveal {
     opacity: 0;
     transform: translateY(24px);
@@ -800,11 +935,20 @@ const baseStyles = `
   }
   .article-meta {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 14px;
     margin-bottom: 16px;
     font-size: 13px;
     color: #6e747a;
+  }
+  .views-pill {
+    display: inline-block;
+    padding: 2px 10px;
+    border: 1px solid #d5d1c6;
+    background: #f7f6f2;
+    color: #152238;
+    font-variant-numeric: tabular-nums;
   }
   .article-title {
     font-family: "Noto Serif TC", Georgia, serif;
@@ -836,7 +980,14 @@ const baseStyles = `
     color: #6e747a;
     font-size: 13px;
     text-align: center;
-    padding: 20px 24px;
+    padding: 22px 24px;
+    line-height: 1.9;
+  }
+  .footer-views {
+    margin-top: 6px;
+    color: #152238;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
 
   .admin-fab {
@@ -937,6 +1088,10 @@ const baseStyles = `
     .reveal, .reveal.is-visible { opacity: 1; transform: none; transition: none; }
     .hero-media { transform: none; transition: none; }
   }
+  @media (max-width: 720px) {
+    .bio-grid { grid-template-columns: 1fr; }
+    .bio-card { padding: 24px 20px; }
+  }
   @media (max-width: 640px) {
     .hero-content { flex-direction: column; align-items: flex-start; padding-bottom: 44px; }
     .scroll-cue { flex-direction: row; }
@@ -953,6 +1108,55 @@ const baseStyles = `
     .team-table th, .team-table td { padding: 12px 14px; font-size: 14px; }
   }
 `;
+
+function renderCreatorBioSection() {
+  return `
+    <section class="bio-section" id="about" aria-label="醫生の與與自介">
+      <div class="section-head reveal">
+        <h2>醫生の與與 自介</h2>
+        <span>創作者檔案與頻道特色</span>
+      </div>
+
+      <article class="bio-card reveal">
+        <p class="bio-lead">
+          「醫生の與與」是一位以人氣手遊《天天玩樂園》（Play Together）與《WePlay》為核心主軸的遊戲實況創作者，同時也是《天天玩樂園》官方認證的合作夥伴。從改版攻略、福利情報到輕鬆歡樂的直播互動，頻道致力於把每一份遊戲裡的樂趣與最新消息，用最清楚、最貼近玩家的方式分享給每一位觀眾。
+        </p>
+
+        <div class="bio-grid">
+          <div class="bio-block">
+            <h3>創作者基本資料</h3>
+            <ul class="bio-list">
+              <li>
+                <strong>頻道與遊戲暱稱：</strong>醫生の與與（早年曾以「醫生成效與」名稱於社群與遊戲中活動）。
+              </li>
+              <li>
+                <strong>官方合作身分：</strong>《天天玩樂園》（Play Together）官方合作夥伴，長期配合官方活動釋出專屬兌換序號、抽獎名額以及各式粉絲互動企劃。
+              </li>
+              <li>
+                <strong>主力遊玩作品：</strong>以《天天玩樂園》與《WePlay》為雙核心，持續深耕社群互動型手遊內容。
+              </li>
+            </ul>
+          </div>
+
+          <div class="bio-block">
+            <h3>頻道內容特色</h3>
+            <ul class="bio-list">
+              <li>
+                <strong>改版與攻略資訊：</strong>第一手拆解最新季節任務解法、隱藏名牌取得路徑，並帶來實戰釣魚技巧（如稀有冰魚）與各類釣竿實測心得。
+              </li>
+              <li>
+                <strong>福利情報與開箱實況：</strong>即時整理免費禮包與優惠序號，同時拍攝賽季通行證、抽獎卡包與限量載具開箱，陪大家一起感受抽獎與收集的驚喜。
+              </li>
+              <li>
+                <strong>粉絲社群經營：</strong>經營專屬 Discord 討論群與遊戲內唯一「家族」，不定期開台與觀眾同樂小遊戲、挖寶探險或發放好友福利，打造有溫度的玩家基地。
+              </li>
+            </ul>
+          </div>
+        </div>
+      </article>
+    </section>
+  `;
+}
 
 function renderPagination(currentPage, totalPages) {
   if (totalPages <= 1) return '<div style="margin-bottom:56px;"></div>';
@@ -1010,7 +1214,7 @@ function renderFanclubSection() {
 
         <article class="fanclub-card reveal">
           <h3>家族宣傳影片</h3>
-          <p>下方為醫生第一屆家族成員，家族宣傳片歡迎大家加入!</p>
+          <p>點擊下方播放器即可直接觀看醫生家族宣傳影片。</p>
           ${renderVideoEmbed('https://www.youtube.com/shorts/fF61Jg_n580', '醫生家族宣傳影片')}
         </article>
 
@@ -1028,7 +1232,7 @@ function renderFanclubSection() {
       <div class="apply-box reveal">
         <div>
           <div class="apply-box-title">有興趣加入醫生家族嗎？</div>
-          <div class="apply-box-desc">歡迎填寫加入申請表單，若您通過申請，將會有審核團隊與您聯絡!</div>
+          <div class="apply-box-desc">歡迎填寫加入申請表單，管理團隊將依序審核並與你聯繫。</div>
         </div>
         <a class="apply-btn" href="https://docs.google.com/forms/d/e/1FAIpQLSd2mjkWD0FTsRCPPFSK3obEWJEG-yMSvWZqeegH_UpzBrk_Uw/viewform?usp=sharing&ouid=100011326462430447109" target="_blank" rel="noopener noreferrer">
           填寫加入表單
@@ -1076,7 +1280,7 @@ function renderTeamSection(team) {
   `;
 }
 
-function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
+function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '', totalViews = null) {
   const heroHtml = heroUrl
     ? `<section class="hero-stage" aria-label="首頁視覺">
          <img class="hero-media" id="heroMedia" src="${escapeHtml(heroUrl)}" alt="醫生の與與官方網站">
@@ -1095,6 +1299,11 @@ function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
        </section>`
     : '';
 
+  const footerViewsHtml =
+    typeof totalViews === 'number'
+      ? `<div class="footer-views">本網站累積瀏覽次數：${totalViews.toLocaleString('en-US')} 次</div>`
+      : '';
+
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -1112,6 +1321,7 @@ function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
         <div class="brand-sub">最新消息與官方公告</div>
       </div>
       <nav class="site-nav">
+        <a href="/#about">創作者自介</a>
         <a href="/#news">最新公告</a>
         <a href="/#fanclub">粉絲團介紹</a>
         <a href="/#team">管理團隊</a>
@@ -1125,7 +1335,8 @@ function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
   </main>
 
   <footer class="site-footer">
-    醫生の與與 ｜ 官方資訊公告平台
+    <div>醫生の與與 ｜ 官方資訊公告平台</div>
+    ${footerViewsHtml}
   </footer>
 
   <script>
@@ -1228,7 +1439,7 @@ function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
 }
 
 app.get('/', async (req, res) => {
-  const [news, team] = await Promise.all([loadNews(), loadTeam()]);
+  const [news, team, stats] = await Promise.all([loadNews(), loadTeam(), recordSiteView()]);
   const totalPages = Math.max(1, Math.ceil(news.length / NEWS_PER_PAGE));
   const rawPage = parseInt(req.query.page, 10);
   const currentPage = Number.isFinite(rawPage)
@@ -1276,6 +1487,7 @@ app.get('/', async (req, res) => {
 
   const body = `
     ${socialBarHtml}
+    ${renderCreatorBioSection()}
     <div id="news">
       <div class="section-head reveal">
         <h2>最新公告</h2>
@@ -1287,13 +1499,16 @@ app.get('/', async (req, res) => {
     ${renderFanclubSection()}
     ${renderTeamSection(team)}
   `;
-  res.type('html').send(renderLayout('醫生の與與', body, isAdmin(req), findHeroImage()));
+  res
+    .type('html')
+    .send(renderLayout('醫生の與與', body, isAdmin(req), findHeroImage(), stats.totalViews));
 });
 
 app.get('/news/:id', async (req, res) => {
   const news = await loadNews();
   const item = news.find((n) => n.id === req.params.id);
   if (!item) {
+    const stats = await recordSiteView();
     return res
       .status(404)
       .type('html')
@@ -1302,11 +1517,14 @@ app.get('/news/:id', async (req, res) => {
           '找不到公告 - 醫生の與與',
           `<a class="back-link" href="/">返回公告列表</a>
            <div class="article-card"><p>找不到這則公告。</p></div>`,
-          isAdmin(req)
+          isAdmin(req),
+          '',
+          stats.totalViews
         )
       );
   }
 
+  const { totalViews, articleViews } = await recordNewsView(item.id);
   const imgHtml = item.image
     ? `<img class="article-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.title)}">`
     : '';
@@ -1318,6 +1536,7 @@ app.get('/news/:id', async (req, res) => {
       <div class="article-meta">
         <span class="news-tag">${escapeHtml(item.category || '公告')}</span>
         <span>發布日期：${escapeHtml(item.date)}</span>
+        <span class="views-pill">瀏覽次數：${articleViews.toLocaleString('en-US')} 次</span>
       </div>
       <h1 class="article-title">${escapeHtml(item.title)}</h1>
       ${imgHtml}
@@ -1325,27 +1544,31 @@ app.get('/news/:id', async (req, res) => {
       <div class="article-content">${linkifyAndEscape(item.content)}</div>
     </article>
   `;
-  res.type('html').send(renderLayout(`${item.title} - 醫生の與與`, body, isAdmin(req)));
+  res
+    .type('html')
+    .send(renderLayout(`${item.title} - 醫生の與與`, body, isAdmin(req), '', totalViews));
 });
 
 app.get('/admin', async (req, res) => {
   if (!isAdmin(req)) {
     return res.redirect('/');
   }
-  const [news, team] = await Promise.all([loadNews(), loadTeam()]);
+  const [news, team, stats] = await Promise.all([loadNews(), loadTeam(), ensureStatsLoaded()]);
   const today = new Date().toISOString().slice(0, 10);
 
   const tableRows = news
-    .map(
-      (item) => `
+    .map((item) => {
+      const views = Number(stats.newsViews[item.id] || 0);
+      return `
       <li class="news-item" style="display:flex; justify-content:space-between; align-items:center; padding:14px 20px; gap:12px;">
         <div>
           <span class="news-date" style="margin-right:10px;">${escapeHtml(item.date)}</span>
           <a href="/news/${escapeHtml(item.id)}" class="news-title" style="font-size:15px;">${escapeHtml(item.title)}</a>
+          <span class="views-pill" style="margin-left:10px; font-size:12px;">${views.toLocaleString('en-US')} 次</span>
         </div>
         <button type="button" class="btn-danger" onclick="deleteNews('${escapeHtml(item.id)}')">刪除</button>
-      </li>`
-    )
+      </li>`;
+    })
     .join('');
 
   const teamRows = team
@@ -1548,7 +1771,7 @@ app.get('/admin', async (req, res) => {
       }
     </script>
   `;
-  res.type('html').send(renderLayout('管理後台 - 醫生の與與', body, true));
+  res.type('html').send(renderLayout('管理後台 - 醫生の與與', body, true, '', stats.totalViews));
 });
 
 app.post('/api/login', (req, res) => {
