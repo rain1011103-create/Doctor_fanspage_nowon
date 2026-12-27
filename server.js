@@ -8,6 +8,7 @@ const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'doctortest';
 const DATA_FILE = path.join(__dirname, 'news.json');
 const TEAM_FILE = path.join(__dirname, 'team.json');
+const NEWS_PER_PAGE = 10;
 
 // GitHub 持久化設定（選填，設定後新增/刪除新聞與管理團隊會自動 Commit 回 GitHub）
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
@@ -29,8 +30,6 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(express.static(__dirname));
 
-const sessions = new Set();
-
 function parseCookies(req) {
   const list = {};
   const rc = req.headers.cookie;
@@ -44,9 +43,18 @@ function parseCookies(req) {
   return list;
 }
 
+// 方法一：無狀態簽章 Cookie，伺服器重啟也不會登出
+function makeSessionToken() {
+  return crypto
+    .createHmac('sha256', ADMIN_PASSWORD)
+    .update('doctor-admin-session-v1')
+    .digest('hex');
+}
+
 function isAdmin(req) {
   const cookies = parseCookies(req);
-  return cookies.admin_session && sessions.has(cookies.admin_session);
+  if (!cookies.admin_session) return false;
+  return cookies.admin_session === makeSessionToken();
 }
 
 function getDefaultSeedNews() {
@@ -57,16 +65,15 @@ function getDefaultSeedNews() {
       title: '醫生の與與官方公告平台正式啟用',
       date: '2026-12-25',
       image: '',
+      video: '',
       content:
-        '歡迎來到「醫生の與與」。\n\n本站提供最新時事動態、活動紀錄與重要公告，點擊任一標題即可閱讀完整內容與相關照片。'
+        '歡迎來到「醫生の與與」。\n\n本站提供最新時事動態、活動紀錄與重要公告，點擊任一標題即可閱讀完整內容與相關照片或影片。'
     }
   ];
 }
 
 function getDefaultSeedTeam() {
-  return [
-    { id: 't-1', role: '主管', name: '團長' }
-  ];
+  return [{ id: 't-1', role: '主管', name: '團長' }];
 }
 
 function sortTeamByRank(list) {
@@ -230,6 +237,65 @@ function escapeHtml(str) {
     else out += s[i];
   }
   return out;
+}
+
+// 將內文中的 http/https 連結自動轉成可點擊連結（先跳脫 HTML 防 XSS）
+function linkifyAndEscape(text) {
+  const safe = escapeHtml(text);
+  return safe.replace(/(https?:\/\/[^\s]+)/g, (url) => {
+    return `<a class="content-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`;
+  });
+}
+
+// 解析 YouTube 連結（支援 watch?v= / youtu.be/ / shorts/ / embed/）
+function getYouTubeEmbedUrl(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!url) return '';
+  const match =
+    url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/|youtube\.com\/embed\/)([A-Za-z0-9_-]{11})/) ||
+    null;
+  if (match && match[1]) {
+    return `https://www.youtube.com/embed/${match[1]}`;
+  }
+  return '';
+}
+
+function renderVideoEmbed(rawUrl, title = '影片') {
+  const url = String(rawUrl || '').trim();
+  if (!url) return '';
+
+  const ytEmbed = getYouTubeEmbedUrl(url);
+  if (ytEmbed) {
+    const isShort = /youtube\.com\/shorts\//.test(url);
+    return `
+      <div class="video-frame ${isShort ? 'is-short' : ''}">
+        <iframe
+          src="${escapeHtml(ytEmbed)}"
+          title="${escapeHtml(title)}"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowfullscreen
+        ></iframe>
+      </div>
+    `;
+  }
+
+  if (/^https?:\/\//i.test(url) && /\.(mp4|webm|ogg)(\?.*)?$/i.test(url)) {
+    return `
+      <div class="video-frame">
+        <video controls playsinline preload="metadata" src="${escapeHtml(url)}"></video>
+      </div>
+    `;
+  }
+
+  if (/^https?:\/\//i.test(url)) {
+    return `
+      <p style="margin-bottom:24px;">
+        <a class="content-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">點此開啟影片連結：${escapeHtml(url)}</a>
+      </p>
+    `;
+  }
+
+  return '';
 }
 
 function findHeroImage() {
@@ -456,7 +522,7 @@ const baseStyles = `
     list-style: none;
     background: #ffffff;
     border: 1px solid #dfdcd3;
-    margin-bottom: 56px;
+    margin-bottom: 20px;
   }
   .news-item {
     border-bottom: 1px solid #ebe8e0;
@@ -498,6 +564,77 @@ const baseStyles = `
     color: #152238;
     text-decoration: underline;
     text-underline-offset: 4px;
+  }
+
+  /* 分頁控制列 */
+  .pagination {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 56px;
+  }
+  .page-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 38px;
+    height: 38px;
+    padding: 0 12px;
+    font-size: 14px;
+    background: #ffffff;
+    border: 1px solid #cfcabe;
+    color: #152238;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+  .page-btn:hover {
+    background: #eef1f6;
+  }
+  .page-btn.active {
+    background: #152238;
+    color: #ffffff;
+    border-color: #152238;
+    font-weight: 700;
+  }
+  .page-btn.disabled {
+    opacity: 0.4;
+    pointer-events: none;
+  }
+
+  /* 影片容器（一般 16:9 與 Shorts 9:16） */
+  .video-frame {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #000000;
+    margin: 12px 0 24px;
+    border: 1px solid #dfdcd3;
+    overflow: hidden;
+  }
+  .video-frame.is-short {
+    max-width: 360px;
+    aspect-ratio: 9 / 16;
+    margin: 12px auto 12px;
+  }
+  .video-frame iframe,
+  .video-frame video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+  }
+
+  /* 內文連結 */
+  .content-link {
+    color: #1c4e80;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    word-break: break-all;
+  }
+  .content-link:hover {
+    color: #0d2b49;
   }
 
   /* 醫生粉絲團介紹區塊 */
@@ -817,6 +954,28 @@ const baseStyles = `
   }
 `;
 
+function renderPagination(currentPage, totalPages) {
+  if (totalPages <= 1) return '<div style="margin-bottom:56px;"></div>';
+
+  const prevClass = currentPage <= 1 ? 'page-btn disabled' : 'page-btn';
+  const nextClass = currentPage >= totalPages ? 'page-btn disabled' : 'page-btn';
+  const prevHref = `/?page=${Math.max(1, currentPage - 1)}#news`;
+  const nextHref = `/?page=${Math.min(totalPages, currentPage + 1)}#news`;
+
+  let pagesHtml = '';
+  for (let p = 1; p <= totalPages; p += 1) {
+    pagesHtml += `<a class="page-btn ${p === currentPage ? 'active' : ''}" href="/?page=${p}#news">${p}</a>`;
+  }
+
+  return `
+    <nav class="pagination reveal" aria-label="公告分頁">
+      <a class="${prevClass}" href="${prevHref}" aria-label="上一頁">←</a>
+      ${pagesHtml}
+      <a class="${nextClass}" href="${nextHref}" aria-label="下一頁">→</a>
+    </nav>
+  `;
+}
+
 function renderFanclubSection() {
   return `
     <section class="fanclub-section" id="fanclub" aria-label="醫生粉絲團介紹">
@@ -847,6 +1006,12 @@ function renderFanclubSection() {
           <p>
             除了活動現場的協助之外，管理團隊也會定期檢視社群規範執行情形、蒐集成員回饋並向醫生回報，確保家族制度能隨著社群成長持續調整，避免偏私或越權行為，讓每位成員都能在公平透明的環境中交流。
           </p>
+        </article>
+
+        <article class="fanclub-card reveal">
+          <h3>家族宣傳影片</h3>
+          <p>點擊下方播放器即可直接觀看醫生家族宣傳影片。</p>
+          ${renderVideoEmbed('https://www.youtube.com/shorts/fF61Jg_n580', '醫生家族宣傳影片')}
         </article>
 
         <article class="fanclub-card reveal">
@@ -898,7 +1063,7 @@ function renderTeamSection(team) {
           <thead>
             <tr>
               <th style="width:72px;">序號</th>
-              <th style="width:150px;">官階</th>
+              <th style="width:150px;">階級</th>
               <th>成員名稱</th>
             </tr>
           </thead>
@@ -1064,9 +1229,17 @@ function renderLayout(title, bodyHtml, isLoggedIn, heroUrl = '') {
 
 app.get('/', async (req, res) => {
   const [news, team] = await Promise.all([loadNews(), loadTeam()]);
-  const listHtml = news.length
+  const totalPages = Math.max(1, Math.ceil(news.length / NEWS_PER_PAGE));
+  const rawPage = parseInt(req.query.page, 10);
+  const currentPage = Number.isFinite(rawPage)
+    ? Math.min(Math.max(1, rawPage), totalPages)
+    : 1;
+  const startIdx = (currentPage - 1) * NEWS_PER_PAGE;
+  const pageItems = news.slice(startIdx, startIdx + NEWS_PER_PAGE);
+
+  const listHtml = pageItems.length
     ? `<ul class="news-list">
-        ${news
+        ${pageItems
           .map(
             (item) => `
           <li class="news-item reveal">
@@ -1079,7 +1252,7 @@ app.get('/', async (req, res) => {
           )
           .join('')}
       </ul>`
-    : `<div class="article-card reveal" style="color:#6e747a; margin-bottom:56px;">目前尚無公告。</div>`;
+    : `<div class="article-card reveal" style="color:#6e747a; margin-bottom:20px;">目前尚無公告。</div>`;
 
   const socialBarHtml = `
     <div class="social-panel reveal" aria-label="官方社群連結">
@@ -1106,9 +1279,10 @@ app.get('/', async (req, res) => {
     <div id="news">
       <div class="section-head reveal">
         <h2>最新公告</h2>
-        <span>共 ${news.length} 則</span>
+        <span>共 ${news.length} 則（第 ${currentPage} / ${totalPages} 頁）</span>
       </div>
       ${listHtml}
+      ${renderPagination(currentPage, totalPages)}
     </div>
     ${renderFanclubSection()}
     ${renderTeamSection(team)}
@@ -1136,6 +1310,7 @@ app.get('/news/:id', async (req, res) => {
   const imgHtml = item.image
     ? `<img class="article-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.title)}">`
     : '';
+  const videoHtml = renderVideoEmbed(item.video, item.title);
 
   const body = `
     <a class="back-link" href="/">返回公告列表</a>
@@ -1146,7 +1321,8 @@ app.get('/news/:id', async (req, res) => {
       </div>
       <h1 class="article-title">${escapeHtml(item.title)}</h1>
       ${imgHtml}
-      <div class="article-content">${escapeHtml(item.content)}</div>
+      ${videoHtml}
+      <div class="article-content">${linkifyAndEscape(item.content)}</div>
     </article>
   `;
   res.type('html').send(renderLayout(`${item.title} - 醫生の與與`, body, isAdmin(req)));
@@ -1225,7 +1401,12 @@ app.get('/admin', async (req, res) => {
         </div>
 
         <div class="form-group">
-          <label for="content">內文</label>
+          <label for="videoUrl">影片網址（選填，支援 YouTube / Shorts / mp4 直連）</label>
+          <input type="url" id="videoUrl" placeholder="https://www.youtube.com/watch?v=... 或 https://youtu.be/...">
+        </div>
+
+        <div class="form-group">
+          <label for="content">內文（直接貼上網址會自動變成可點擊連結）</label>
           <textarea id="content" rows="8" placeholder="輸入新聞內文..." required></textarea>
         </div>
 
@@ -1238,18 +1419,18 @@ app.get('/admin', async (req, res) => {
       <h2>已發布公告列表</h2>
       <span>共 ${news.length} 則</span>
     </div>
-    <ul class="news-list">
+    <ul class="news-list" style="margin-bottom:44px;">
       ${tableRows || '<li style="padding:20px; color:#6e747a;">尚無公告</li>'}
     </ul>
 
     <div class="section-head">
-      <h2>管理團隊設定（依官階排序）</h2>
+      <h2>管理團隊設定（依照階級排序）</h2>
       <span>共 ${team.length} 人</span>
     </div>
     <div class="article-card" style="padding:28px; margin-bottom:24px;">
       <form id="teamForm" style="display:grid; grid-template-columns:180px 1fr auto; gap:14px; align-items:end;">
         <div class="form-group" style="margin-bottom:0;">
-          <label for="teamRole">官階</label>
+          <label for="teamRole">階級</label>
           <select id="teamRole" required>
             <option value="主管">主管</option>
             <option value="值班主管">值班主管</option>
@@ -1271,7 +1452,7 @@ app.get('/admin', async (req, res) => {
         <thead>
           <tr>
             <th style="width:72px;">序號</th>
-            <th style="width:150px;">官階</th>
+            <th style="width:150px;">階級</th>
             <th>成員名稱</th>
             <th style="width:100px; text-align:right;">操作</th>
           </tr>
@@ -1309,6 +1490,7 @@ app.get('/admin', async (req, res) => {
           date: document.getElementById('date').value,
           title: document.getElementById('title').value.trim(),
           image,
+          video: document.getElementById('videoUrl').value.trim(),
           content: document.getElementById('content').value
         };
 
@@ -1372,11 +1554,10 @@ app.get('/admin', async (req, res) => {
 app.post('/api/login', (req, res) => {
   const { password } = req.body || {};
   if (password === ADMIN_PASSWORD) {
-    const token = crypto.randomBytes(24).toString('hex');
-    sessions.add(token);
+    const token = makeSessionToken();
     res.setHeader(
       'Set-Cookie',
-      `admin_session=${token}; HttpOnly; Path=/; SameSite=Lax`
+      `admin_session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=604800`
     );
     return res.json({ ok: true });
   }
@@ -1384,15 +1565,13 @@ app.post('/api/login', (req, res) => {
 });
 
 app.post('/api/logout', (req, res) => {
-  const cookies = parseCookies(req);
-  if (cookies.admin_session) sessions.delete(cookies.admin_session);
   res.setHeader('Set-Cookie', 'admin_session=; HttpOnly; Path=/; Max-Age=0');
   res.json({ ok: true });
 });
 
 app.post('/api/news', async (req, res) => {
   if (!isAdmin(req)) return res.status(401).json({ error: '未登入' });
-  const { title, content, image, category, date } = req.body || {};
+  const { title, content, image, video, category, date } = req.body || {};
   if (!title || !content) {
     return res.status(400).json({ error: '標題與內文不能為空' });
   }
@@ -1405,6 +1584,7 @@ app.post('/api/news', async (req, res) => {
       date: date || new Date().toISOString().slice(0, 10),
       title,
       image: image || '',
+      video: video || '',
       content
     };
     list.unshift(item);
@@ -1433,7 +1613,7 @@ app.post('/api/team', async (req, res) => {
   const { role, name } = req.body || {};
   const cleanName = String(name || '').trim();
   if (!VALID_ROLES.includes(role)) {
-    return res.status(400).json({ error: '無效的官階選項' });
+    return res.status(400).json({ error: '無效的階級選項' });
   }
   if (!cleanName) {
     return res.status(400).json({ error: '成員名稱不能為空' });
